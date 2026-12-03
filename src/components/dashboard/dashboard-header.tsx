@@ -45,12 +45,15 @@ function getBreadcrumbs(pathname: string): Breadcrumb[] {
       return
     }
 
+    const isSceneId = index > 0 && pageSegments[index - 1] === "scenes"
+
     breadcrumbs.push({
-      label:
-        routeLabels[segment] ??
-        segment
-          .replace(/-/g, " ")
-          .replace(/^\w/, (char) => char.toUpperCase()),
+      label: isSceneId
+        ? "Scene Editor"
+        : (routeLabels[segment] ??
+          segment
+            .replace(/-/g, " ")
+            .replace(/^\w/, (char) => char.toUpperCase())),
       href: `/${segments.slice(0, index + 2).join("/")}`,
     })
   })

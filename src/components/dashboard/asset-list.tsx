@@ -4,12 +4,14 @@ import { useMemo, useState } from "react"
 import {
   ArrowDownWideNarrow,
   ChevronDown,
+  Clapperboard,
   Eye,
   Film,
   Image as ImageIcon,
   Images,
   LayoutGrid,
   List as ListIcon,
+  LoaderCircle,
   Music2,
   RefreshCw,
   Search,
@@ -478,6 +480,9 @@ interface AssetListProps {
   onPreview: (asset: Asset) => void
   onDelete: (asset: Asset) => void
   onDeleteSelected: (assets: Asset[]) => void
+  sceneName?: string
+  addingToScene?: boolean
+  onAddToScene?: (assets: Asset[]) => Promise<void> | void
 }
 
 export function AssetList({
@@ -488,6 +493,9 @@ export function AssetList({
   onPreview,
   onDelete,
   onDeleteSelected,
+  sceneName,
+  addingToScene = false,
+  onAddToScene,
 }: AssetListProps) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<MediaFilter>("all")
@@ -531,6 +539,11 @@ export function AssetList({
   const selectedAssets = useMemo(
     () => assets.filter((asset) => selectedIds.has(asset.id)),
     [assets, selectedIds]
+  )
+
+  const selectedImages = useMemo(
+    () => selectedAssets.filter((asset) => asset.type === "image"),
+    [selectedAssets]
   )
 
   const allVisibleSelected =
@@ -748,22 +761,54 @@ export function AssetList({
           role="status"
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2"
         >
-          <p className="text-xs font-medium text-indigo-900">
-            {selectedAssets.length} selected
-          </p>
-          <div className="flex items-center gap-1">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-indigo-900">
+              {selectedAssets.length} selected
+            </p>
+            {onAddToScene && selectedImages.length < selectedAssets.length ? (
+              <p className="mt-0.5 text-[11px] text-indigo-800/80">
+                Only images can be added to{" "}
+                {sceneName ? `"${sceneName}"` : "the scene"} yet (video/audio
+                not supported on canvas).
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="ghost"
               size="sm"
+              disabled={addingToScene}
               onClick={() => setSelectedIds(new Set())}
             >
               Clear selection
             </Button>
+            {onAddToScene ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={addingToScene || selectedImages.length === 0}
+                onClick={() => void onAddToScene(selectedImages)}
+              >
+                {addingToScene ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <Clapperboard className="size-4" />
+                )}
+                {addingToScene
+                  ? "Adding..."
+                  : selectedImages.length > 0
+                    ? `Add ${selectedImages.length} ${
+                        selectedImages.length === 1 ? "image" : "images"
+                      } to scene`
+                    : "Add to scene"}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="destructive"
               size="sm"
+              disabled={addingToScene}
               onClick={() => onDeleteSelected(selectedAssets)}
             >
               <Trash2 className="size-4" />

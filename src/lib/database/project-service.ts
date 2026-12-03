@@ -53,7 +53,9 @@ export async function deleteProject(id: string): Promise<void> {
     db.projects,
     db.scenes,
     db.assets,
+    db.sceneElements,
     async () => {
+      await db.sceneElements.where("projectId").equals(id).delete()
       await db.scenes.where("projectId").equals(id).delete()
       await db.assets.where("projectId").equals(id).delete()
       await db.projects.delete(id)

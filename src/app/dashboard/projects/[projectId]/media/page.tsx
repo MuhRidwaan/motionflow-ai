@@ -1,3 +1,4 @@
+import { Suspense } from "react"
 import type { Metadata } from "next"
 
 import { MediaView } from "@/components/dashboard/media-view"
@@ -16,5 +17,9 @@ export default async function ProjectMediaPage({
 }: PageProps<"/dashboard/projects/[projectId]/media">) {
   const { projectId } = await params
 
-  return <MediaView projectId={projectId} />
+  return (
+    <Suspense fallback={null}>
+      <MediaView projectId={projectId} />
+    </Suspense>
+  )
 }

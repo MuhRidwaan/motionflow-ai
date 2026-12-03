@@ -168,6 +168,22 @@ export const mediaAcceptAttribute = [
   ...allMimeTypes,
 ].join(",")
 
+const imageFormats = supportedMediaFormats.filter(
+  (format) => format.type === "image"
+)
+
+export const imageAcceptAttribute = [
+  ...Array.from(
+    new Set(
+      imageFormats.flatMap((format) => [
+        `.${format.extension}`,
+        ...format.aliases.map((alias) => `.${alias}`),
+      ])
+    )
+  ),
+  ...Array.from(new Set(imageFormats.flatMap((format) => format.mimeTypes))),
+].join(",")
+
 export function findFormatByExtension(
   extension: string
 ): SupportedMediaFormat | undefined {

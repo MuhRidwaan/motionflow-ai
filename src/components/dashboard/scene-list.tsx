@@ -1,5 +1,7 @@
 "use client"
 
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   ChevronDown,
   ChevronUp,
@@ -69,8 +71,22 @@ function SceneActions({
   onDelete,
   onMove,
 }: SceneActionsProps) {
+  const router = useRouter()
+  const editorHref = `/dashboard/projects/${scene.projectId}/scenes/${scene.id}`
+
   return (
     <div className="flex items-center gap-1">
+      <Link
+        href={editorHref}
+        aria-label={`Open editor for ${scene.name}`}
+        title="Open scene editor"
+        className={cn(
+          buttonVariants({ variant: "ghost", size: "icon-sm" }),
+          "text-indigo-600"
+        )}
+      >
+        <Clapperboard className="size-4" />
+      </Link>
       <Button
         type="button"
         variant="ghost"
@@ -105,6 +121,10 @@ function SceneActions({
           <MoreHorizontal className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onClick={() => router.push(editorHref)}>
+            <Clapperboard />
+            Open editor
+          </DropdownMenuItem>
           <DropdownMenuItem onClick={() => onEdit(scene)}>
             <Pencil />
             Edit scene
@@ -164,9 +184,13 @@ function SceneRow({
 
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
-            <p className="truncate text-sm font-medium text-foreground">
+            <Link
+              href={`/dashboard/projects/${scene.projectId}/scenes/${scene.id}`}
+              className="min-w-0 flex-1 truncate text-sm font-medium text-foreground transition-colors hover:text-indigo-700 hover:underline"
+              title={`Open editor for ${scene.name}`}
+            >
               {scene.name}
-            </p>
+            </Link>
             <div className="shrink-0 md:hidden">
               <SceneActions
                 scene={scene}

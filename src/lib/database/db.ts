@@ -1,10 +1,11 @@
 import Dexie, { type EntityTable } from "dexie";
-import type { Asset, Project, Scene } from "./types";
+import type { Asset, Project, Scene, SceneElement } from "./types";
 
 class MotionFlowDatabase extends Dexie {
   projects!: EntityTable<Project, "id">;
   scenes!: EntityTable<Scene, "id">;
   assets!: EntityTable<Asset, "id">;
+  sceneElements!: EntityTable<SceneElement, "id">;
 
   constructor() {
     super("MotionFlowDB");
@@ -25,6 +26,15 @@ class MotionFlowDatabase extends Dexie {
         "id, projectId, order, [projectId+order], createdAt, updatedAt",
       assets:
         "id, projectId, type, [projectId+type], createdAt, updatedAt",
+    });
+
+    this.version(4).stores({
+      projects: "id, name, status, createdAt, updatedAt",
+      scenes:
+        "id, projectId, order, [projectId+order], createdAt, updatedAt",
+      assets:
+        "id, projectId, type, [projectId+type], createdAt, updatedAt",
+      sceneElements: "id, sceneId, projectId, createdAt, updatedAt",
     });
   }
 }

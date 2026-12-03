@@ -20,6 +20,9 @@ export interface Scene {
   order: number;
   duration: number;
   backgroundColor: string;
+  /** Logical canvas size. Older scenes fall back to the project ratio. */
+  canvasWidth?: number;
+  canvasHeight?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,3 +45,57 @@ export interface Asset {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export type SceneElementType = "text" | "image";
+
+export interface SceneElementKeyframe {
+  id: string;
+  /** Time position along the scene timeline in milliseconds. */
+  timeMs: number;
+  x: number;
+  y: number;
+  scale: number;
+  opacity: number;
+  rotation: number;
+}
+
+/**
+ * Geometry is stored as fractions of the scene canvas (0..1 inside the frame,
+ * or outside 0..1 for off-canvas entrance/exit animations). Font size is a
+ * fraction of the canvas width. Image blobs are never stored here, only the
+ * linked asset ID.
+ */
+export interface SceneElementBase {
+  id: string;
+  sceneId: string;
+  projectId: string;
+  type: SceneElementType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale?: number;
+  opacity?: number;
+  rotation?: number;
+  /** Clip appearance window in milliseconds relative to the scene start. */
+  startTimeMs?: number;
+  endTimeMs?: number;
+  keyframes?: SceneElementKeyframe[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SceneTextElement extends SceneElementBase {
+  type: "text";
+  text: string;
+  fontSize: number;
+  fontWeight: number;
+  color: string;
+}
+
+export interface SceneImageElement extends SceneElementBase {
+  type: "image";
+  assetId: string;
+}
+
+export type SceneElement = SceneTextElement | SceneImageElement;

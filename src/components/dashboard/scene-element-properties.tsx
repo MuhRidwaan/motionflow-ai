@@ -1,0 +1,933 @@
+"use client"
+
+import { useState } from "react"
+import { Diamond, ImageOff, Plus, Trash2 } from "lucide-react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  MAX_ELEMENT_OPACITY,
+  MAX_ELEMENT_ROTATION,
+  MAX_ELEMENT_SCALE,
+  MAX_POSITION_FRACTION,
+  MIN_CLIP_DURATION_MS,
+  MIN_ELEMENT_OPACITY,
+  MIN_ELEMENT_ROTATION,
+  MIN_ELEMENT_SCALE,
+  MIN_POSITION_FRACTION,
+  evaluateElementAtTime,
+  findKeyframeAtTime,
+  formatTimelineSeconds,
+  removeKeyframeFromElement,
+  resolveElementTiming,
+  sortKeyframes,
+  updateElementTransformAtTime,
+  upsertKeyframeAtTime,
+} from "@/lib/animation"
+import type {
+  Asset,
+  SceneElement,
+  SceneImageElement,
+  SceneTextElement,
+} from "@/lib/database/types"
+import { formatDimensions, formatFileSize } from "@/lib/media/media-format"
+import {
+  CANVAS_PRESETS,
+  MAX_CANVAS_SIZE,
+  MIN_CANVAS_SIZE,
+  findCanvasPreset,
+  isValidCanvasDimension,
+} from "@/lib/scene-meta"
+import {
+  FONT_WEIGHT_OPTIONS,
+  MAX_FONT_SIZE_RATIO,
+  MIN_FONT_SIZE_RATIO,
+  clamp,
+  fractionToPx,
+  pxToFraction,
+} from "@/lib/scene-editor"
+
+const backgroundSwatches = [
+  "#ffffff",
+  "#f8fafc",
+  "#0f172a",
+  "#1e293b",
+  "#4f46e5",
+  "#f43f5e",
+  "#10b981",
+]
+
+function PropertiesSection({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <section className="space-y-3 border-b border-border/70 p-4 last:border-b-0">
+      <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+        {title}
+      </h3>
+      {children}
+    </section>
+  )
+}
+
+function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string
+  htmlFor: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label
+        htmlFor={htmlFor}
+        className="text-xs font-medium text-foreground"
+      >
+        {label}
+      </label>
+      {children}
+    </div>
+  )
+}
+
+function roundToDecimals(value: number, decimals: number): number {
+  if (decimals <= 0) {
+    return Math.round(value)
+  }
+
+  const factor = 10 ** decimals
+  return Math.round(value * factor) / factor
+}
+
+function NumberField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  decimals = 0,
+  onChange,
+  suffix,
+}: {
+  id: string
+  label: string
+  value: number
+  min?: number
+  max?: number
+  step?: number
+  decimals?: number
+  onChange: (value: number) => void
+  suffix?: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const formattedValue = String(roundToDecimals(value, decimals))
+  const displayValue = draft ?? formattedValue
+
+  function commitDraft(raw: string) {
+    const trimmed = raw.trim()
+    const next = Number(trimmed)
+
+    if (trimmed !== "" && Number.isFinite(next)) {
+      const aboveMin = min === undefined ? next : Math.max(next, min)
+      const clamped = max === undefined ? aboveMin : Math.min(aboveMin, max)
+      onChange(roundToDecimals(clamped, decimals))
+    }
+
+    setDraft(null)
+  }
+
+  return (
+    <Field label={label} htmlFor={id}>
+      <div className="relative">
+        <Input
+          id={id}
+          type="number"
+          value={displayValue}
+          min={min}
+          max={max}
+          step={step}
+          onFocus={() => setDraft(formattedValue)}
+          onChange={(event) => {
+            const raw = event.target.value
+            setDraft(raw)
+
+            if (raw.trim() === "") {
+              return
+            }
+
+            const next = Number(raw)
+
+            if (!Number.isFinite(next)) {
+              return
+            }
+
+            const aboveMin = min === undefined || next >= min
+            const belowMax = max === undefined || next <= max
+
+            if (aboveMin && belowMax) {
+              onChange(roundToDecimals(next, decimals))
+            }
+          }}
+          onBlur={() => {
+            if (draft !== null) {
+              commitDraft(draft)
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.currentTarget.blur()
+            } else if (event.key === "Escape") {
+              setDraft(null)
+              event.currentTarget.blur()
+            }
+          }}
+          className={cn("h-8 text-xs", suffix && "pr-8")}
+        />
+        {suffix ? (
+          <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-muted-foreground">
+            {suffix}
+          </span>
+        ) : null}
+      </div>
+    </Field>
+  )
+}
+
+function ColorField({
+  id,
+  label,
+  value,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  const [hexDraft, setHexDraft] = useState<string | null>(null)
+  const displayHex = hexDraft ?? value
+
+  return (
+    <Field label={label} htmlFor={id}>
+      <div className="flex h-8 items-center gap-2 rounded-lg border border-input px-2">
+        <input
+          id={id}
+          type="color"
+          value={value}
+          onChange={(event) => {
+            setHexDraft(null)
+            onChange(event.target.value.toLowerCase())
+          }}
+          className="size-4 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0"
+        />
+        <input
+          type="text"
+          aria-label={`${label} hex value`}
+          value={displayHex}
+          maxLength={7}
+          spellCheck={false}
+          onFocus={() => setHexDraft(value)}
+          onChange={(event) => {
+            const raw = event.target.value
+            setHexDraft(raw)
+
+            const normalized = raw.trim().toLowerCase()
+            if (/^#[0-9a-f]{6}$/.test(normalized)) {
+              onChange(normalized)
+            }
+          }}
+          onBlur={() => setHexDraft(null)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.currentTarget.blur()
+            } else if (event.key === "Escape") {
+              setHexDraft(null)
+              event.currentTarget.blur()
+            }
+          }}
+          className="w-full min-w-0 bg-transparent font-mono text-[11px] text-muted-foreground uppercase outline-none focus:text-foreground"
+        />
+      </div>
+    </Field>
+  )
+}
+
+function DeleteElementButton({
+  onDelete,
+  element,
+}: {
+  onDelete: () => void
+  element: SceneElement
+}) {
+  return (
+    <Button
+      type="button"
+      variant="destructive"
+      size="lg"
+      onClick={onDelete}
+      className="h-8 w-full gap-1.5 text-xs"
+      aria-label={`Delete selected ${element.type}`}
+    >
+      <Trash2 className="size-3.5" />
+      {element.type === "text" ? "Delete text" : "Delete image"}
+    </Button>
+  )
+}
+
+function SharedElementAnimationSections({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  onSeek,
+  onChange,
+  onDelete,
+}: {
+  element: SceneElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneElement) => void
+  onDelete: () => void
+}) {
+  const evaluated = evaluateElementAtTime(element, playheadMs, sceneDurationMs)
+  const keyframes = sortKeyframes(element.keyframes)
+  const activeKeyframe = findKeyframeAtTime(keyframes, playheadMs)
+  const timing = resolveElementTiming(element, sceneDurationMs)
+
+  const x = fractionToPx(evaluated.x, canvasWidth)
+  const y = fractionToPx(evaluated.y, canvasHeight)
+  const minX = Math.round(canvasWidth * MIN_POSITION_FRACTION)
+  const maxX = Math.round(canvasWidth * MAX_POSITION_FRACTION)
+  const minY = Math.round(canvasHeight * MIN_POSITION_FRACTION)
+  const maxY = Math.round(canvasHeight * MAX_POSITION_FRACTION)
+
+  function updateTransform(
+    patch: Parameters<typeof updateElementTransformAtTime>[3]
+  ) {
+    onChange(
+      updateElementTransformAtTime(element, playheadMs, sceneDurationMs, patch)
+    )
+  }
+
+  function handleAddOrUpdateKeyframe() {
+    const result = upsertKeyframeAtTime(element, playheadMs, sceneDurationMs)
+    onChange(result.element)
+    onSeek(result.keyframe.timeMs)
+  }
+
+  function handleRemoveActiveKeyframe() {
+    if (!activeKeyframe) {
+      return
+    }
+
+    onChange(removeKeyframeFromElement(element, activeKeyframe.id))
+  }
+
+  return (
+    <>
+      <PropertiesSection title="Position & transform">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            At {formatTimelineSeconds(playheadMs)}
+          </span>
+          <Badge variant={activeKeyframe ? "indigo" : "outline"}>
+            {activeKeyframe
+              ? "Keyframe"
+              : keyframes.length > 0
+                ? "Interpolated"
+                : "Static"}
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="element-x"
+            label="X"
+            value={x}
+            min={minX}
+            max={maxX}
+            suffix="px"
+            onChange={(next) =>
+              updateTransform({
+                x: clamp(
+                  pxToFraction(next, canvasWidth),
+                  MIN_POSITION_FRACTION,
+                  MAX_POSITION_FRACTION
+                ),
+              })
+            }
+          />
+          <NumberField
+            id="element-y"
+            label="Y"
+            value={y}
+            min={minY}
+            max={maxY}
+            suffix="px"
+            onChange={(next) =>
+              updateTransform({
+                y: clamp(
+                  pxToFraction(next, canvasHeight),
+                  MIN_POSITION_FRACTION,
+                  MAX_POSITION_FRACTION
+                ),
+              })
+            }
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <NumberField
+            id="element-scale"
+            label="Scale"
+            value={evaluated.scale}
+            min={MIN_ELEMENT_SCALE}
+            max={MAX_ELEMENT_SCALE}
+            step={0.1}
+            decimals={2}
+            suffix="×"
+            onChange={(scale) => updateTransform({ scale })}
+          />
+          <NumberField
+            id="element-opacity"
+            label="Opacity"
+            value={evaluated.opacity}
+            min={MIN_ELEMENT_OPACITY}
+            max={MAX_ELEMENT_OPACITY}
+            step={0.05}
+            decimals={2}
+            onChange={(opacity) => updateTransform({ opacity })}
+          />
+          <NumberField
+            id="element-rotation"
+            label="Rotate"
+            value={Math.round(evaluated.rotation)}
+            min={MIN_ELEMENT_ROTATION}
+            max={MAX_ELEMENT_ROTATION}
+            step={1}
+            suffix="°"
+            onChange={(rotation) => updateTransform({ rotation })}
+          />
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Keyframes">
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleAddOrUpdateKeyframe}
+            className="h-8 flex-1 gap-1.5 text-xs"
+          >
+            <Plus className="size-3.5 text-indigo-600" />
+            {activeKeyframe ? "Update keyframe" : "Add keyframe"}
+          </Button>
+          {activeKeyframe ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleRemoveActiveKeyframe}
+              aria-label="Delete keyframe at playhead"
+              className="h-8 px-2.5 text-xs text-rose-600 hover:text-rose-700"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+
+        {keyframes.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {keyframes.map((keyframe) => {
+              const isActive = activeKeyframe?.id === keyframe.id
+              return (
+                <button
+                  key={keyframe.id}
+                  type="button"
+                  onClick={() => onSeek(keyframe.timeMs)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-medium transition-colors",
+                    isActive
+                      ? "border-indigo-400 bg-indigo-50 text-indigo-700"
+                      : "border-border bg-white text-muted-foreground hover:border-indigo-200 hover:text-foreground"
+                  )}
+                >
+                  <Diamond className="size-2.5 fill-current" />
+                  {formatTimelineSeconds(keyframe.timeMs)}
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            Add keyframes at different times to animate position, scale,
+            opacity, or rotation.
+          </p>
+        )}
+      </PropertiesSection>
+
+      <PropertiesSection title="Clip timing">
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="element-start-time"
+            label="Start"
+            value={timing.startTimeMs / 1000}
+            min={0}
+            max={(timing.endTimeMs - MIN_CLIP_DURATION_MS) / 1000}
+            step={0.1}
+            decimals={2}
+            suffix="s"
+            onChange={(seconds) => {
+              const nextStartMs = clamp(
+                Math.round(seconds * 1000),
+                0,
+                Math.max(0, timing.endTimeMs - MIN_CLIP_DURATION_MS)
+              )
+              onChange({
+                ...element,
+                startTimeMs: nextStartMs,
+                endTimeMs: timing.endTimeMs,
+              })
+            }}
+          />
+          <NumberField
+            id="element-end-time"
+            label="End"
+            value={timing.endTimeMs / 1000}
+            min={(timing.startTimeMs + MIN_CLIP_DURATION_MS) / 1000}
+            max={sceneDurationMs / 1000}
+            step={0.1}
+            decimals={2}
+            suffix="s"
+            onChange={(seconds) => {
+              const nextEndMs = clamp(
+                Math.round(seconds * 1000),
+                timing.startTimeMs + MIN_CLIP_DURATION_MS,
+                sceneDurationMs
+              )
+              onChange({
+                ...element,
+                startTimeMs: timing.startTimeMs,
+                endTimeMs: nextEndMs,
+              })
+            }}
+          />
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Actions">
+        <DeleteElementButton element={element} onDelete={onDelete} />
+      </PropertiesSection>
+    </>
+  )
+}
+
+function TextElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  onSeek,
+  onChange,
+  onDelete,
+}: {
+  element: SceneTextElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneTextElement) => void
+  onDelete: () => void
+}) {
+  const width = fractionToPx(element.width, canvasWidth)
+  const fontSize = fractionToPx(element.fontSize, canvasWidth)
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Text">
+        <Field label="Content" htmlFor="element-text">
+          <Textarea
+            id="element-text"
+            value={element.text}
+            onChange={(event) =>
+              onChange({ ...element, text: event.target.value })
+            }
+            rows={3}
+            maxLength={2000}
+            placeholder="Type your text..."
+            className="min-h-16 text-xs"
+          />
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <ColorField
+            id="element-color"
+            label="Color"
+            value={element.color}
+            onChange={(color) => onChange({ ...element, color })}
+          />
+          <NumberField
+            id="element-font-size"
+            label="Font size"
+            value={fontSize}
+            min={1}
+            max={Math.round(canvasWidth * MAX_FONT_SIZE_RATIO)}
+            suffix="px"
+            onChange={(next) =>
+              onChange({
+                ...element,
+                fontSize: clamp(
+                  pxToFraction(next, canvasWidth),
+                  MIN_FONT_SIZE_RATIO,
+                  MAX_FONT_SIZE_RATIO
+                ),
+              })
+            }
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Weight" htmlFor="element-font-weight">
+            <select
+              id="element-font-weight"
+              value={element.fontWeight}
+              onChange={(event) =>
+                onChange({ ...element, fontWeight: Number(event.target.value) })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {FONT_WEIGHT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <NumberField
+            id="element-width"
+            label="Box width"
+            value={width}
+            min={1}
+            max={canvasWidth}
+            suffix="px"
+            onChange={(next) => {
+              const nextWidth = clamp(
+                pxToFraction(next, canvasWidth),
+                0.05,
+                1
+              )
+
+              onChange({
+                ...element,
+                width: nextWidth,
+              })
+            }}
+          />
+        </div>
+      </PropertiesSection>
+
+      <SharedElementAnimationSections
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        onSeek={onSeek}
+        onChange={(updated) => onChange(updated as SceneTextElement)}
+        onDelete={onDelete}
+      />
+    </div>
+  )
+}
+
+function ImageElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  asset,
+  onSeek,
+  onChange,
+  onDelete,
+}: {
+  element: SceneImageElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  asset: Asset | null
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneImageElement) => void
+  onDelete: () => void
+}) {
+  const width = fractionToPx(element.width, canvasWidth)
+  const height = fractionToPx(element.height, canvasHeight)
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Image">
+        {asset ? (
+          <div className="rounded-lg border border-border bg-muted/20 px-2.5 py-2">
+            <p className="truncate text-xs font-medium text-foreground">
+              {asset.name}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {formatDimensions(asset.width, asset.height)} ·{" "}
+              {formatFileSize(asset.size)}
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800">
+            <ImageOff className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              This media is no longer in the project library. Delete the element
+              or add the image again.
+            </span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="element-width"
+            label="Width"
+            value={width}
+            min={1}
+            max={canvasWidth}
+            suffix="px"
+            onChange={(next) => {
+              const nextWidth = clamp(
+                pxToFraction(next, canvasWidth),
+                0.02,
+                1
+              )
+
+              onChange({
+                ...element,
+                width: nextWidth,
+              })
+            }}
+          />
+          <NumberField
+            id="element-height"
+            label="Height"
+            value={height}
+            min={1}
+            max={canvasHeight}
+            suffix="px"
+            onChange={(next) => {
+              const nextHeight = clamp(
+                pxToFraction(next, canvasHeight),
+                0.02,
+                1
+              )
+
+              onChange({
+                ...element,
+                height: nextHeight,
+              })
+            }}
+          />
+        </div>
+      </PropertiesSection>
+
+      <SharedElementAnimationSections
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        onSeek={onSeek}
+        onChange={(updated) => onChange(updated as SceneImageElement)}
+        onDelete={onDelete}
+      />
+    </div>
+  )
+}
+
+export function SceneElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  asset,
+  onSeek,
+  onChange,
+  onDelete,
+}: {
+  element: SceneElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  asset: Asset | null
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneElement) => void
+  onDelete: () => void
+}) {
+  if (element.type === "text") {
+    return (
+      <TextElementProperties
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        onSeek={onSeek}
+        onChange={onChange}
+        onDelete={onDelete}
+      />
+    )
+  }
+
+  return (
+    <ImageElementProperties
+      element={element}
+      canvasWidth={canvasWidth}
+      canvasHeight={canvasHeight}
+      playheadMs={playheadMs}
+      sceneDurationMs={sceneDurationMs}
+      asset={asset}
+      onSeek={onSeek}
+      onChange={onChange}
+      onDelete={onDelete}
+    />
+  )
+}
+
+export function SceneCanvasSettings({
+  backgroundColor,
+  canvasWidth,
+  canvasHeight,
+  onBackgroundColorChange,
+  onCanvasSizeChange,
+}: {
+  backgroundColor: string
+  canvasWidth: number
+  canvasHeight: number
+  onBackgroundColorChange: (color: string) => void
+  onCanvasSizeChange: (width: number, height: number) => void
+}) {
+  const preset = findCanvasPreset(canvasWidth, canvasHeight)
+  const presetValue = preset
+    ? `${preset.width}x${preset.height}`
+    : "custom"
+  const canvasValid =
+    isValidCanvasDimension(canvasWidth) &&
+    isValidCanvasDimension(canvasHeight)
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Scene canvas">
+        <ColorField
+          id="scene-background"
+          label="Background"
+          value={backgroundColor}
+          onChange={onBackgroundColorChange}
+        />
+
+        <div className="flex flex-wrap gap-1.5">
+          {backgroundSwatches.map((color) => (
+            <button
+              key={color}
+              type="button"
+              onClick={() => onBackgroundColorChange(color)}
+              aria-label={`Set background to ${color}`}
+              aria-pressed={backgroundColor === color}
+              className={cn(
+                "size-6 rounded-md border transition-transform hover:scale-110",
+                backgroundColor === color
+                  ? "border-indigo-500 ring-2 ring-indigo-200"
+                  : "border-border"
+              )}
+              style={{ backgroundColor: color }}
+            />
+          ))}
+        </div>
+
+        <Field label="Size preset" htmlFor="canvas-preset">
+          <select
+            id="canvas-preset"
+            value={presetValue}
+            onChange={(event) => {
+              const next = CANVAS_PRESETS.find(
+                (option) =>
+                  `${option.width}x${option.height}` === event.target.value
+              )
+
+              if (next) {
+                onCanvasSizeChange(next.width, next.height)
+              }
+            }}
+            className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+          >
+            {presetValue === "custom" ? (
+              <option value="custom">Custom</option>
+            ) : null}
+            {CANVAS_PRESETS.map((option) => (
+              <option
+                key={option.label}
+                value={`${option.width}x${option.height}`}
+              >
+                {option.label} · {option.width}×{option.height}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="canvas-width"
+            label="Width"
+            value={canvasWidth}
+            min={MIN_CANVAS_SIZE}
+            max={MAX_CANVAS_SIZE}
+            suffix="px"
+            onChange={(next) => onCanvasSizeChange(next, canvasHeight)}
+          />
+          <NumberField
+            id="canvas-height"
+            label="Height"
+            value={canvasHeight}
+            min={MIN_CANVAS_SIZE}
+            max={MAX_CANVAS_SIZE}
+            suffix="px"
+            onChange={(next) => onCanvasSizeChange(canvasWidth, next)}
+          />
+        </div>
+
+        {!canvasValid ? (
+          <p className="text-[11px] text-rose-600">
+            Canvas width and height must be whole numbers between{" "}
+            {MIN_CANVAS_SIZE} and {MAX_CANVAS_SIZE} pixels.
+          </p>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            {canvasWidth}×{canvasHeight} · aspect{" "}
+            {(canvasWidth / canvasHeight).toFixed(2)}:1. Element positions scale
+            with the canvas.
+          </p>
+        )}
+      </PropertiesSection>
+    </div>
+  )
+}

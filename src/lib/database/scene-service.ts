@@ -2,6 +2,7 @@ import {
   DEFAULT_SCENE_BACKGROUND,
   DEFAULT_SCENE_DURATION,
   MAX_SCENE_DURATION,
+  getDefaultCanvasSize,
 } from "../scene-meta";
 import { db } from "./db";
 import type { Scene } from "./types";
@@ -87,6 +88,7 @@ export async function createScene(data: CreateSceneInput): Promise<string> {
       .equals(data.projectId)
       .sortBy("order");
     const lastOrder = scenes.length > 0 ? scenes[scenes.length - 1].order : -1;
+    const canvas = getDefaultCanvasSize(project.videoRatio);
 
     await db.scenes.add({
       id,
@@ -96,6 +98,8 @@ export async function createScene(data: CreateSceneInput): Promise<string> {
       order: lastOrder + 1,
       duration,
       backgroundColor,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
       createdAt: now,
       updatedAt: now,
     });
@@ -145,13 +149,14 @@ export async function updateScene(
 }
 
 export async function deleteScene(id: string): Promise<void> {
-  await db.transaction("rw", db.scenes, async () => {
+  await db.transaction("rw", db.scenes, db.sceneElements, async () => {
     const scene = await db.scenes.get(id);
 
     if (!scene) {
       return;
     }
 
+    await db.sceneElements.where("sceneId").equals(id).delete();
     await db.scenes.delete(id);
 
     const remainingScenes = await db.scenes

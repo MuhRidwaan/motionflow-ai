@@ -1,7 +1,8 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
+import { useRouter, useSearchParams } from "next/navigation"
 import {
   ArrowLeft,
   Clapperboard,
@@ -24,7 +25,9 @@ import { useMediaUpload } from "@/hooks/use-media-upload"
 import { useOpfsSupport } from "@/hooks/use-opfs-support"
 import { useProjectAssets } from "@/hooks/use-project-assets"
 import { deleteAssets } from "@/lib/database/asset-service"
-import type { Asset } from "@/lib/database/types"
+import { addImageAssetsToScene } from "@/lib/database/scene-element-service"
+import { getScene } from "@/lib/database/scene-service"
+import type { Asset, Scene } from "@/lib/database/types"
 import { getErrorMessage } from "@/lib/errors"
 import { formatFileSize } from "@/lib/media/media-format"
 import { formatProjectDate } from "@/lib/project-meta"
@@ -72,6 +75,9 @@ function ProjectNotFound() {
 }
 
 export function MediaView({ projectId }: MediaViewProps) {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const targetSceneId = searchParams.get("sceneId")
   const { status, project, assets, error, refresh } =
     useProjectAssets(projectId)
   const opfsStatus = useOpfsSupport()
@@ -89,10 +95,76 @@ export function MediaView({ projectId }: MediaViewProps) {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deletingAssets, setDeletingAssets] = useState<Asset[]>([])
   const [actionError, setActionError] = useState<string | null>(null)
+  const [targetScene, setTargetScene] = useState<Scene | null>(null)
+  const [addingToScene, setAddingToScene] = useState(false)
+  const addingToSceneRef = useRef(false)
+
+  useEffect(() => {
+    let canceled = false
+
+    async function loadTargetScene() {
+      if (!targetSceneId) {
+        setTargetScene(null)
+        return
+      }
+
+      try {
+        const scene = await getScene(targetSceneId)
+        if (!canceled) {
+          setTargetScene(scene && scene.projectId === projectId ? scene : null)
+        }
+      } catch {
+        if (!canceled) {
+          setTargetScene(null)
+        }
+      }
+    }
+
+    void loadTargetScene()
+
+    return () => {
+      canceled = true
+    }
+  }, [projectId, targetSceneId])
 
   const totalSize = assets.reduce((total, asset) => total + asset.size, 0)
   const uploadDisabled =
     status !== "ready" || opfsStatus !== "supported"
+
+  async function handleAddToScene(selected: Asset[]) {
+    if (!targetScene || addingToSceneRef.current) {
+      return
+    }
+
+    const imageIds = selected
+      .filter((asset) => asset.type === "image")
+      .map((asset) => asset.id)
+
+    if (imageIds.length === 0) {
+      setActionError(
+        "Only image files can be added to the scene canvas right now. Video and audio elements will be supported in Timeline & Animation."
+      )
+      return
+    }
+
+    addingToSceneRef.current = true
+    setAddingToScene(true)
+    setActionError(null)
+
+    try {
+      await addImageAssetsToScene(projectId, targetScene.id, imageIds)
+      router.push(`/dashboard/projects/${projectId}/scenes/${targetScene.id}`)
+    } catch (addError) {
+      setActionError(
+        getErrorMessage(
+          addError,
+          "Unable to add the selected images to this scene. Please try again."
+        )
+      )
+      addingToSceneRef.current = false
+      setAddingToScene(false)
+    }
+  }
 
   function handleFilesSelected(files: File[]) {
     if (uploadDisabled || files.length === 0) {
@@ -199,6 +271,30 @@ export function MediaView({ projectId }: MediaViewProps) {
             </div>
           </div>
 
+          {targetScene ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-indigo-950">
+                  Selecting images for scene: {targetScene.name}
+                </p>
+                <p className="mt-0.5 text-[11px] text-indigo-800/80">
+                  Check one or more images below and click Add to scene, or
+                  upload a new image first.
+                </p>
+              </div>
+              <Link
+                href={`/dashboard/projects/${projectId}/scenes/${targetScene.id}`}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "sm" }),
+                  "gap-1.5 bg-white"
+                )}
+              >
+                <ArrowLeft className="size-3.5" />
+                Back to Scene Editor
+              </Link>
+            </div>
+          ) : null}
+
           {actionError ? (
             <div
               role="alert"
@@ -250,6 +346,9 @@ export function MediaView({ projectId }: MediaViewProps) {
             onPreview={handlePreview}
             onDelete={handleDeleteRequest}
             onDeleteSelected={handleDeleteSelected}
+            sceneName={targetScene?.name}
+            addingToScene={addingToScene}
+            onAddToScene={targetScene ? handleAddToScene : undefined}
           />
         </>
       )}

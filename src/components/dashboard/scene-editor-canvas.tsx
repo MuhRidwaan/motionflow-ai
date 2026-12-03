@@ -1,0 +1,480 @@
+"use client"
+
+import { useRef, useState } from "react"
+import { ImageOff } from "lucide-react"
+import { cn } from "cn"
+
+import { useAssetPreviewUrl } from "@/hooks/use-asset-preview-url"
+import {
+  MAX_POSITION_FRACTION,
+  MIN_POSITION_FRACTION,
+  evaluateElementAtTime,
+  updateElementTransformAtTime,
+  type EvaluatedElementState,
+} from "@/lib/animation"
+import type { Asset, SceneElement } from "@/lib/database/types"
+import {
+  MAX_FONT_SIZE_RATIO,
+  MIN_ELEMENT_SIZE,
+  MIN_FONT_SIZE_RATIO,
+  clamp,
+} from "@/lib/scene-editor"
+
+interface SceneEditorCanvasProps {
+  canvasWidth: number
+  canvasHeight: number
+  backgroundColor: string
+  elements: SceneElement[]
+  assetsById: Map<string, Asset>
+  selectedId: string | null
+  playheadMs: number
+  sceneDurationMs: number
+  isPlaying: boolean
+  onSelect: (id: string | null) => void
+  onChange: (element: SceneElement) => void
+  onDelete: (id: string) => void
+}
+
+interface DragState {
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  rectWidth: number
+  rectHeight: number
+  originX: number
+  originY: number
+}
+
+interface ResizeState {
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  rectWidth: number
+  rectHeight: number
+  originWidth: number
+  originHeight: number
+  originX: number
+  originY: number
+  pixelAspect: number
+}
+
+function CanvasImage({ asset }: { asset: Asset }) {
+  const { status, url } = useAssetPreviewUrl(asset)
+
+  if (status === "loading") {
+    return <span className="size-full animate-pulse bg-slate-200" />
+  }
+
+  if (status === "error" || !url) {
+    return (
+      <span className="flex size-full flex-col items-center justify-center gap-1 bg-slate-200/80 text-slate-500">
+        <ImageOff className="size-5" />
+        <span className="text-[10px] font-medium">Media missing</span>
+      </span>
+    )
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={url}
+      alt={asset.name}
+      draggable={false}
+      className="size-full object-cover"
+    />
+  )
+}
+
+function MissingImage() {
+  return (
+    <span className="flex size-full flex-col items-center justify-center gap-1 bg-slate-200/80 text-slate-500">
+      <ImageOff className="size-5" />
+      <span className="text-[10px] font-medium">Media missing</span>
+    </span>
+  )
+}
+
+interface CanvasElementProps {
+  element: SceneElement
+  evaluated: EvaluatedElementState
+  asset: Asset | null
+  selected: boolean
+  isPlaying: boolean
+  playheadMs: number
+  sceneDurationMs: number
+  canvasWidth: number
+  canvasHeight: number
+  onSelect: (id: string) => void
+  onChange: (element: SceneElement) => void
+  onFocusCanvas: () => void
+}
+
+function CanvasElement({
+  element,
+  evaluated,
+  asset,
+  selected,
+  isPlaying,
+  playheadMs,
+  sceneDurationMs,
+  canvasWidth,
+  canvasHeight,
+  onSelect,
+  onChange,
+  onFocusCanvas,
+}: CanvasElementProps) {
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const [resize, setResize] = useState<ResizeState | null>(null)
+
+  function beginDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return
+    }
+
+    event.stopPropagation()
+    onSelect(element.id)
+    onFocusCanvas()
+
+    const stage = event.currentTarget.parentElement
+
+    if (!stage) {
+      return
+    }
+
+    const rect = stage.getBoundingClientRect()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setDrag({
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      rectWidth: Math.max(rect.width, 1),
+      rectHeight: Math.max(rect.height, 1),
+      originX: evaluated.x,
+      originY: evaluated.y,
+    })
+  }
+
+  function moveDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+
+    const deltaX = (event.clientX - drag.startClientX) / drag.rectWidth
+    const deltaY = (event.clientY - drag.startClientY) / drag.rectHeight
+
+    onChange(
+      updateElementTransformAtTime(element, playheadMs, sceneDurationMs, {
+        x: clamp(
+          drag.originX + deltaX,
+          MIN_POSITION_FRACTION,
+          MAX_POSITION_FRACTION
+        ),
+        y: clamp(
+          drag.originY + deltaY,
+          MIN_POSITION_FRACTION,
+          MAX_POSITION_FRACTION
+        ),
+      })
+    )
+  }
+
+  function endDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (drag?.pointerId === event.pointerId) {
+      setDrag(null)
+    }
+  }
+
+  function beginResize(event: React.PointerEvent<HTMLSpanElement>) {
+    if (element.type !== "image") {
+      return
+    }
+
+    if (event.pointerType === "mouse" && event.button !== 0) {
+      return
+    }
+
+    event.stopPropagation()
+    onSelect(element.id)
+    onFocusCanvas()
+
+    const stage = event.currentTarget.closest("[data-canvas-stage]")
+
+    if (!stage) {
+      return
+    }
+
+    const rect = stage.getBoundingClientRect()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setResize({
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      rectWidth: Math.max(rect.width, 1),
+      rectHeight: Math.max(rect.height, 1),
+      originWidth: element.width,
+      originHeight: element.height,
+      originX: evaluated.x,
+      originY: evaluated.y,
+      pixelAspect:
+        (element.width * canvasWidth) / Math.max(element.height * canvasHeight, 1),
+    })
+  }
+
+  function moveResize(event: React.PointerEvent<HTMLSpanElement>) {
+    if (!resize || resize.pointerId !== event.pointerId) {
+      return
+    }
+
+    const deltaX = (event.clientX - resize.startClientX) / resize.rectWidth
+    const minWidth = Math.max(MIN_ELEMENT_SIZE, 32 / canvasWidth)
+    let nextWidth = clamp(resize.originWidth + deltaX, minWidth, 1)
+    let nextHeight =
+      (nextWidth * canvasWidth) / resize.pixelAspect / canvasHeight
+
+    if (nextHeight > 1) {
+      nextHeight = 1
+      nextWidth = (nextHeight * canvasHeight * resize.pixelAspect) / canvasWidth
+    }
+
+    onChange({
+      ...element,
+      width: clamp(nextWidth, minWidth, 1),
+      height: clamp(nextHeight, MIN_ELEMENT_SIZE, 1),
+    })
+  }
+
+  function endResize(event: React.PointerEvent<HTMLSpanElement>) {
+    if (resize?.pointerId === event.pointerId) {
+      setResize(null)
+    }
+  }
+
+  const selectionClass = isPlaying
+    ? ""
+    : selected
+      ? "ring-2 ring-indigo-500 ring-offset-2 ring-offset-white/40"
+      : "hover:ring-2 hover:ring-indigo-300"
+
+  const transformCss = `scale(${evaluated.scale}) rotate(${evaluated.rotation}deg)`
+
+  if (element.type === "text") {
+    return (
+      <div
+        role="button"
+        tabIndex={-1}
+        aria-label={`Text element: ${element.text.slice(0, 40)}`}
+        aria-pressed={selected}
+        onPointerDown={beginDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={(event) => {
+          event.stopPropagation()
+          onSelect(element.id)
+          const textInput = document.getElementById("element-text")
+          if (textInput instanceof HTMLTextAreaElement) {
+            textInput.focus()
+            textInput.select()
+          }
+        }}
+        className={cn(
+          "absolute min-h-[1em] cursor-move touch-none rounded-sm outline-none select-none",
+          selectionClass
+        )}
+        style={{
+          left: `${evaluated.x * 100}%`,
+          top: `${evaluated.y * 100}%`,
+          width: `${element.width * 100}%`,
+          transform: transformCss,
+          transformOrigin: "center center",
+        }}
+      >
+        <div
+          style={{
+            opacity: evaluated.opacity,
+            color: element.color,
+            fontSize: `${clamp(
+              element.fontSize,
+              MIN_FONT_SIZE_RATIO,
+              MAX_FONT_SIZE_RATIO
+            ) * 100}cqw`,
+            fontWeight: element.fontWeight,
+            lineHeight: 1.15,
+            whiteSpace: "pre-wrap",
+            overflowWrap: "break-word",
+          }}
+        >
+          {element.text || " "}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      role="button"
+      tabIndex={-1}
+      aria-label={asset ? `Image element: ${asset.name}` : "Image element"}
+      aria-pressed={selected}
+      onPointerDown={beginDrag}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      className={cn(
+        "group absolute cursor-move touch-none rounded-sm outline-none select-none",
+        selectionClass
+      )}
+      style={{
+        left: `${evaluated.x * 100}%`,
+        top: `${evaluated.y * 100}%`,
+        width: `${element.width * 100}%`,
+        height: `${element.height * 100}%`,
+        transform: transformCss,
+        transformOrigin: "center center",
+      }}
+    >
+      <div
+        className="size-full overflow-hidden rounded-sm"
+        style={{ opacity: evaluated.opacity }}
+      >
+        {asset ? <CanvasImage asset={asset} /> : <MissingImage />}
+      </div>
+
+      {selected && !isPlaying ? (
+        <span
+          role="presentation"
+          aria-hidden="true"
+          onPointerDown={beginResize}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          className="absolute -right-1.5 -bottom-1.5 size-3.5 cursor-se-resize touch-none rounded-sm border border-white bg-indigo-600 shadow-sm"
+        />
+      ) : null}
+
+      {selected && !isPlaying ? (
+        <span className="absolute top-1 left-1 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-medium text-white">
+          Image
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+export function SceneEditorCanvas({
+  canvasWidth,
+  canvasHeight,
+  backgroundColor,
+  elements,
+  assetsById,
+  selectedId,
+  playheadMs,
+  sceneDurationMs,
+  isPlaying,
+  onSelect,
+  onChange,
+  onDelete,
+}: SceneEditorCanvasProps) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const safeWidth = Math.max(1, Math.round(canvasWidth))
+  const safeHeight = Math.max(1, Math.round(canvasHeight))
+  const stageWidth = `min(100%, ${Math.max(
+    4,
+    (56 * safeWidth) / safeHeight
+  ).toFixed(3)}vh)`
+
+  function focusCanvas() {
+    stageRef.current?.focus({ preventScroll: true })
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!selectedId) {
+      return
+    }
+
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault()
+      onDelete(selectedId)
+      return
+    }
+
+    if (event.key === "Escape") {
+      event.preventDefault()
+      onSelect(null)
+    }
+  }
+
+  return (
+    <div className="flex justify-center">
+      <div
+        ref={stageRef}
+        data-canvas-stage
+        role="application"
+        aria-label="Scene canvas"
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) {
+            onSelect(null)
+          }
+        }}
+        className="relative overflow-hidden rounded-xl border border-slate-300 shadow-inner outline-none focus-visible:ring-3 focus-visible:ring-indigo-500/25"
+        style={{
+          width: stageWidth,
+          aspectRatio: `${safeWidth} / ${safeHeight}`,
+          backgroundColor,
+          containerType: "inline-size",
+          touchAction: "none",
+        }}
+      >
+        {elements.map((element) => {
+          const evaluated = evaluateElementAtTime(
+            element,
+            playheadMs,
+            sceneDurationMs
+          )
+
+          if (!evaluated.visible) {
+            return null
+          }
+
+          return (
+            <CanvasElement
+              key={element.id}
+              element={element}
+              evaluated={evaluated}
+              asset={
+                element.type === "image"
+                  ? (assetsById.get(element.assetId) ?? null)
+                  : null
+              }
+              selected={element.id === selectedId}
+              isPlaying={isPlaying}
+              playheadMs={playheadMs}
+              sceneDurationMs={sceneDurationMs}
+              canvasWidth={safeWidth}
+              canvasHeight={safeHeight}
+              onSelect={(id) => {
+                onSelect(id)
+                focusCanvas()
+              }}
+              onChange={onChange}
+              onFocusCanvas={focusCanvas}
+            />
+          )
+        })}
+
+        {elements.length === 0 ? (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
+            <span className="text-xs font-medium text-slate-500">
+              This scene is empty
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Add text or an image to start building the frame.
+            </span>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
