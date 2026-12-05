@@ -1,5 +1,6 @@
 import type {
   Asset,
+  SceneElement,
   SceneImageElement,
   SceneTextElement,
 } from "@/lib/database/types"
@@ -62,6 +63,8 @@ export function createTextElement({
     fontSize: 0.07,
     fontWeight: 600,
     color: "#111827",
+    visible: true,
+    locked: false,
     createdAt: now,
     updatedAt: now,
   }
@@ -109,7 +112,119 @@ export function createImageElement({
     y: (1 - height) / 2,
     width,
     height,
+    visible: true,
+    locked: false,
     createdAt: now,
     updatedAt: now,
   }
+}
+
+export type LayerOrderDirection = "front" | "back" | "forward" | "backward"
+
+/** Layer visibility defaults to true so older elements stay visible. */
+export function isElementVisible(element: SceneElement): boolean {
+  return element.visible !== false
+}
+
+/** Lock defaults to false so older elements stay editable. */
+export function isElementLocked(element: SceneElement): boolean {
+  return element.locked === true
+}
+
+/**
+ * Human friendly layer label. Text layers use their content and image layers
+ * use the linked asset name, with safe fallbacks when data is missing.
+ */
+export function getSceneElementLabel(
+  element: SceneElement,
+  assetsById: ReadonlyMap<string, Asset>
+): string {
+  if (element.type === "text") {
+    const text = element.text.trim().replace(/\s+/g, " ")
+    return text ? text.slice(0, 40) : "Text layer"
+  }
+
+  return assetsById.get(element.assetId)?.name ?? "Image layer"
+}
+
+function resolveElementZIndex(element: SceneElement, fallback: number): number {
+  return Number.isFinite(element.zIndex) ? (element.zIndex as number) : fallback
+}
+
+/**
+ * Returns elements ordered from back to front (index 0 is the back layer) and
+ * assigns a contiguous `zIndex` to each one. Elements saved before layer
+ * management existed keep their creation order.
+ */
+export function normalizeLayerStack(elements: SceneElement[]): SceneElement[] {
+  const ordered = elements
+    .map((element, index) => ({ element, index }))
+    .sort((first, second) => {
+      const firstZ = resolveElementZIndex(first.element, first.index)
+      const secondZ = resolveElementZIndex(second.element, second.index)
+
+      if (firstZ !== secondZ) {
+        return firstZ - secondZ
+      }
+
+      return first.index - second.index
+    })
+    .map((entry) => entry.element)
+
+  return ordered.map((element, index) =>
+    element.zIndex === index ? element : { ...element, zIndex: index }
+  )
+}
+
+/**
+ * Moves one layer inside the back-to-front stack and re-normalizes z-index
+ * values so the result can be persisted directly.
+ */
+export function moveLayer(
+  elements: SceneElement[],
+  id: string,
+  direction: LayerOrderDirection
+): SceneElement[] {
+  const currentIndex = elements.findIndex((element) => element.id === id)
+
+  if (currentIndex === -1) {
+    return elements
+  }
+
+  const lastIndex = elements.length - 1
+  let targetIndex = currentIndex
+
+  if (direction === "front") {
+    targetIndex = lastIndex
+  } else if (direction === "back") {
+    targetIndex = 0
+  } else if (direction === "forward") {
+    targetIndex = currentIndex + 1
+  } else {
+    targetIndex = currentIndex - 1
+  }
+
+  if (targetIndex === currentIndex || targetIndex < 0 || targetIndex > lastIndex) {
+    return elements
+  }
+
+  const next = [...elements]
+  const [moved] = next.splice(currentIndex, 1)
+  next.splice(targetIndex, 0, moved)
+
+  // Reassign by array position instead of re-sorting by the old z-index
+  // values, which would undo the move.
+  return next.map((element, index) =>
+    element.zIndex === index ? element : { ...element, zIndex: index }
+  )
+}
+
+/** Toggles visibility while keeping the stored layer data intact. */
+export function toggleElementVisibility(element: SceneElement): SceneElement {
+  return { ...element, visible: !isElementVisible(element) }
+}
+
+/** Toggles lock state while keeping the stored layer data intact. */
+export function toggleElementLock(element: SceneElement): SceneElement {
+  return { ...element, locked: !isElementLocked(element) }
 }

@@ -13,7 +13,7 @@ import {
   sortKeyframes,
 } from "../animation"
 import { mediaFileExists } from "../media/opfs-storage"
-import { createImageElement } from "../scene-editor"
+import { createImageElement, normalizeLayerStack } from "../scene-editor"
 import {
   MAX_CANVAS_SIZE,
   MAX_SCENE_DURATION,
@@ -253,6 +253,9 @@ function normalizeElement(
     startTimeMs: timing.startTimeMs,
     endTimeMs: timing.endTimeMs,
     keyframes,
+    zIndex: index,
+    visible: element.visible !== false,
+    locked: element.locked === true,
     createdAt: existing?.createdAt ?? new Date(context.now.getTime() + index),
     updatedAt: context.now,
   }
@@ -314,7 +317,12 @@ function normalizeElement(
 export async function getSceneElements(
   sceneId: string
 ): Promise<SceneElement[]> {
-  return db.sceneElements.where("sceneId").equals(sceneId).sortBy("createdAt")
+  const elements = await db.sceneElements
+    .where("sceneId")
+    .equals(sceneId)
+    .toArray()
+
+  return normalizeLayerStack(elements)
 }
 
 /**
@@ -379,6 +387,7 @@ export async function addImageAssetsToScene(
 
   return db.transaction(
     "rw",
+    db.projects,
     db.scenes,
     db.sceneElements,
     async () => {
@@ -417,13 +426,17 @@ export async function addImageAssetsToScene(
 
         return {
           ...element,
+          zIndex: existingElements.length + index,
           createdAt: timestamp,
           updatedAt: timestamp,
         }
       })
 
+      const now = new Date()
+
       await db.sceneElements.bulkAdd(newElements)
-      await db.scenes.update(sceneId, { updatedAt: new Date() })
+      await db.scenes.update(sceneId, { updatedAt: now })
+      await db.projects.update(projectId, { updatedAt: now })
 
       return newElements
     }
@@ -470,6 +483,7 @@ export async function saveSceneEditor({
 
   return db.transaction(
     "rw",
+    db.projects,
     db.scenes,
     db.sceneElements,
     db.assets,
@@ -550,6 +564,7 @@ export async function saveSceneEditor({
         duration: nextDuration,
         updatedAt: now,
       })
+      await db.projects.update(projectId, { updatedAt: now })
 
       return {
         scene: {

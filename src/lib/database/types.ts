@@ -81,6 +81,15 @@ export interface SceneElementBase {
   startTimeMs?: number;
   endTimeMs?: number;
   keyframes?: SceneElementKeyframe[];
+  /**
+   * Layer order inside the scene. Higher values render in front of lower
+   * values. Older elements without a value fall back to creation order.
+   */
+  zIndex?: number;
+  /** When false the element stays stored but is not rendered. Defaults to true. */
+  visible?: boolean;
+  /** When true the element cannot be transformed or edited. Defaults to false. */
+  locked?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

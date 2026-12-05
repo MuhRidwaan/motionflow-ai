@@ -9,10 +9,12 @@ import {
   Clapperboard,
   ImagePlus,
   LoaderCircle,
+  Redo2,
   RefreshCw,
   Save,
   TriangleAlert,
   Type,
+  Undo2,
 } from "lucide-react"
 import { cn } from "cn"
 
@@ -21,11 +23,13 @@ import {
   SceneCanvasSettings,
   SceneElementProperties,
 } from "@/components/dashboard/scene-element-properties"
+import { SceneLayersPanel } from "@/components/dashboard/scene-layers-panel"
 import { SceneMediaPickerDialog } from "@/components/dashboard/scene-media-picker-dialog"
 import { SceneTimeline } from "@/components/dashboard/scene-timeline"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { useEditorHistory } from "@/hooks/use-editor-history"
 import { useSceneEditor } from "@/hooks/use-scene-editor"
 import {
   clampElementTimingForDuration,
@@ -41,6 +45,7 @@ import type {
   Scene,
   SceneElement,
 } from "@/lib/database/types"
+import type { EditorDocument, EditorDocumentUpdater } from "@/lib/editor-history"
 import { getErrorMessage } from "@/lib/errors"
 import {
   MAX_CANVAS_SIZE,
@@ -53,6 +58,11 @@ import {
   clamp,
   createImageElement,
   createTextElement,
+  moveLayer,
+  normalizeLayerStack,
+  toggleElementLock,
+  toggleElementVisibility,
+  type LayerOrderDirection,
 } from "@/lib/scene-editor"
 
 function BackToScenes({ projectId }: { projectId: string }) {
@@ -169,23 +179,45 @@ function SceneEditorWorkspace({
   assets,
 }: SceneEditorWorkspaceProps) {
   const initialCanvas = resolveSceneCanvasSize(scene, project.videoRatio)
-  const [elements, setElements] = useState<SceneElement[]>(initialElements)
+  const {
+    store: historyStore,
+    document: editorDocument,
+    canUndo,
+    canRedo,
+    isDirty: dirty,
+    commit: commitDocument,
+    apply: applyDocument,
+    beginTransaction,
+    endTransaction,
+    undo: undoDocument,
+    redo: redoDocument,
+    markSaved,
+  } = useEditorHistory(() => ({
+    elements: normalizeLayerStack(initialElements),
+    backgroundColor: scene.backgroundColor,
+    canvasWidth: initialCanvas.width,
+    canvasHeight: initialCanvas.height,
+    durationSeconds: scene.duration,
+  }))
+  const {
+    elements,
+    backgroundColor,
+    canvasWidth,
+    canvasHeight,
+    durationSeconds,
+  } = editorDocument
+
   const [localAssets, setLocalAssets] = useState<Asset[]>(assets)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [backgroundColor, setBackgroundColor] = useState(
-    scene.backgroundColor
-  )
-  const [canvasWidth, setCanvasWidth] = useState(initialCanvas.width)
-  const [canvasHeight, setCanvasHeight] = useState(initialCanvas.height)
-  const [durationSeconds, setDurationSeconds] = useState(scene.duration)
   const [playheadMs, setPlayheadMs] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
   const playheadRef = useRef(0)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<Date | null>(null)
+  const fieldSessionRef = useRef<number | null>(null)
+  const pointerSessionRef = useRef<number | null>(null)
 
   const sceneDurationMs = resolveSceneDurationMs(durationSeconds)
 
@@ -198,6 +230,7 @@ function SceneEditorWorkspace({
     () => elements.find((element) => element.id === selectedId) ?? null,
     [elements, selectedId]
   )
+  const activeSelectedId = selectedElement ? selectedId : null
 
   const selectedAsset =
     selectedElement?.type === "image"
@@ -207,6 +240,71 @@ function SceneEditorWorkspace({
   const canvasValid =
     isValidCanvasDimension(canvasWidth) &&
     isValidCanvasDimension(canvasHeight)
+
+  const endFieldSession = useCallback(() => {
+    const token = fieldSessionRef.current
+    fieldSessionRef.current = null
+
+    if (token !== null) {
+      endTransaction(token)
+    }
+  }, [endTransaction])
+
+  const beginFieldSession = useCallback(() => {
+    if (pointerSessionRef.current !== null) {
+      const pointerToken = pointerSessionRef.current
+      pointerSessionRef.current = null
+      endTransaction(pointerToken)
+    }
+
+    if (fieldSessionRef.current !== null) {
+      const previousToken = fieldSessionRef.current
+      fieldSessionRef.current = null
+      endTransaction(previousToken)
+    }
+
+    fieldSessionRef.current = beginTransaction()
+  }, [beginTransaction, endTransaction])
+
+  const endPointerSession = useCallback(() => {
+    const token = pointerSessionRef.current
+    pointerSessionRef.current = null
+
+    if (token !== null) {
+      endTransaction(token)
+    }
+  }, [endTransaction])
+
+  const beginPointerSession = useCallback(() => {
+    if (pointerSessionRef.current !== null) {
+      return
+    }
+
+    // Finish a focused input first so a drag never merges with text typing.
+    const fieldToken = fieldSessionRef.current
+    if (fieldToken !== null) {
+      fieldSessionRef.current = null
+      endTransaction(fieldToken)
+    }
+
+    pointerSessionRef.current = beginTransaction()
+  }, [beginTransaction, endTransaction])
+
+  const commitChange = useCallback(
+    (updater: EditorDocumentUpdater) => {
+      setSaveError(null)
+      commitDocument(updater)
+    },
+    [commitDocument]
+  )
+
+  const applyChange = useCallback(
+    (updater: EditorDocumentUpdater) => {
+      setSaveError(null)
+      applyDocument(updater)
+    },
+    [applyDocument]
+  )
 
   useEffect(() => {
     if (!dirty) {
@@ -298,6 +396,82 @@ function SceneEditorWorkspace({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [handleTogglePlay, pickerOpen])
 
+  const clampPlayheadToDuration = useCallback((nextDurationMs: number) => {
+    if (playheadRef.current <= nextDurationMs) {
+      return
+    }
+
+    setIsPlaying(false)
+    playheadRef.current = nextDurationMs
+    setPlayheadMs(nextDurationMs)
+  }, [])
+
+  const handleUndo = useCallback(() => {
+    undoDocument()
+    setSaveError(null)
+    clampPlayheadToDuration(
+      resolveSceneDurationMs(historyStore.getDocument().durationSeconds)
+    )
+  }, [clampPlayheadToDuration, historyStore, undoDocument])
+
+  const handleRedo = useCallback(() => {
+    redoDocument()
+    setSaveError(null)
+    clampPlayheadToDuration(
+      resolveSceneDurationMs(historyStore.getDocument().durationSeconds)
+    )
+  }, [clampPlayheadToDuration, historyStore, redoDocument])
+
+  useEffect(() => {
+    function isEditableTarget(target: EventTarget | null) {
+      if (!(target instanceof HTMLElement)) {
+        return false
+      }
+
+      return (
+        target.isContentEditable ||
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      )
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+        return
+      }
+
+      const key = event.key.toLowerCase()
+      const isUndo = key === "z" && !event.shiftKey
+      const isRedo = (key === "z" && event.shiftKey) || key === "y"
+
+      if (!isUndo && !isRedo) {
+        return
+      }
+
+      if (
+        event.defaultPrevented ||
+        isEditableTarget(event.target) ||
+        saving ||
+        pickerOpen ||
+        window.document.querySelector('[data-slot="dialog-content"]')
+      ) {
+        return
+      }
+
+      event.preventDefault()
+
+      if (isUndo) {
+        handleUndo()
+      } else {
+        handleRedo()
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [handleRedo, handleUndo, pickerOpen, saving])
+
   function handleSeek(nextMs: number) {
     const clampedMs = clamp(nextMs, 0, sceneDurationMs)
     setIsPlaying(false)
@@ -309,28 +483,24 @@ function SceneEditorWorkspace({
     const nextDurationMs = resolveSceneDurationMs(nextSeconds)
     const clampedPlayhead = clamp(playheadRef.current, 0, nextDurationMs)
     setIsPlaying(false)
-    setDurationSeconds(nextSeconds)
     playheadRef.current = clampedPlayhead
     setPlayheadMs(clampedPlayhead)
-    setElements((previous) =>
-      previous.map((element) =>
+    commitChange((previous) => ({
+      ...previous,
+      durationSeconds: nextSeconds,
+      elements: previous.elements.map((element) =>
         clampElementTimingForDuration(element, nextDurationMs)
-      )
-    )
-    markDirty()
-  }
-
-  function markDirty() {
-    setDirty(true)
-    setSavedAt(null)
-    setSaveError(null)
+      ),
+    }))
   }
 
   function handleElementChange(next: SceneElement) {
-    setElements((previous) =>
-      previous.map((element) => (element.id === next.id ? next : element))
-    )
-    markDirty()
+    applyChange((previous) => ({
+      ...previous,
+      elements: previous.elements.map((element) =>
+        element.id === next.id ? next : element
+      ),
+    }))
   }
 
   function handleAddText() {
@@ -346,11 +516,18 @@ function SceneEditorWorkspace({
       startTimeMs: 0,
       endTimeMs: sceneDurationMs,
       keyframes: [],
+      visible: true,
+      locked: false,
     }
 
-    setElements((previous) => [...previous, element])
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        { ...element, zIndex: previous.elements.length },
+      ],
+    }))
     setSelectedId(element.id)
-    markDirty()
   }
 
   function handleAssetUploaded(uploaded: Asset) {
@@ -377,31 +554,79 @@ function SceneEditorWorkspace({
       startTimeMs: 0,
       endTimeMs: sceneDurationMs,
       keyframes: [],
+      visible: true,
+      locked: false,
     }
 
-    setElements((previous) => [...previous, element])
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        {
+          ...element,
+          endTimeMs: resolveSceneDurationMs(previous.durationSeconds),
+          zIndex: previous.elements.length,
+        },
+      ],
+    }))
     setSelectedId(element.id)
     setPickerOpen(false)
-    markDirty()
   }
 
   function handleDeleteElement(id: string) {
-    setElements((previous) =>
-      previous.filter((element) => element.id !== id)
-    )
+    commitChange((previous) => {
+      const nextElements = previous.elements.filter(
+        (element) => element.id !== id
+      )
+
+      return nextElements.length === previous.elements.length
+        ? previous
+        : { ...previous, elements: nextElements }
+    })
     setSelectedId((previous) => (previous === id ? null : previous))
-    markDirty()
+  }
+
+  function handleToggleVisibility(id: string) {
+    commitChange((previous) => ({
+      ...previous,
+      elements: previous.elements.map((element) =>
+        element.id === id ? toggleElementVisibility(element) : element
+      ),
+    }))
+  }
+
+  function handleToggleLock(id: string) {
+    commitChange((previous) => ({
+      ...previous,
+      elements: previous.elements.map((element) =>
+        element.id === id ? toggleElementLock(element) : element
+      ),
+    }))
+  }
+
+  function handleMoveLayer(id: string, direction: LayerOrderDirection) {
+    commitChange((previous) => {
+      const next = moveLayer(previous.elements, id, direction)
+
+      return next === previous.elements
+        ? previous
+        : { ...previous, elements: next }
+    })
   }
 
   function handleCanvasSizeChange(width: number, height: number) {
-    setCanvasWidth(Math.round(width))
-    setCanvasHeight(Math.round(height))
-    markDirty()
+    applyChange((previous) => ({
+      ...previous,
+      canvasWidth: Math.round(width),
+      canvasHeight: Math.round(height),
+    }))
   }
 
   function handleBackgroundColorChange(color: string) {
-    setBackgroundColor(color)
-    markDirty()
+    applyChange((previous) => ({
+      ...previous,
+      backgroundColor: color,
+    }))
   }
 
   async function handleSave() {
@@ -438,12 +663,15 @@ function SceneEditorWorkspace({
         duration: durationSeconds,
         elements,
       })
-      setElements(saved.elements)
-      setBackgroundColor(saved.scene.backgroundColor)
-      setCanvasWidth(saved.scene.canvasWidth ?? canvasWidth)
-      setCanvasHeight(saved.scene.canvasHeight ?? canvasHeight)
-      setDurationSeconds(saved.scene.duration)
-      setDirty(false)
+      const savedDocument: EditorDocument = {
+        elements: saved.elements,
+        backgroundColor: saved.scene.backgroundColor,
+        canvasWidth: saved.scene.canvasWidth ?? canvasWidth,
+        canvasHeight: saved.scene.canvasHeight ?? canvasHeight,
+        durationSeconds: saved.scene.duration,
+      }
+
+      markSaved(savedDocument)
       setSavedAt(new Date())
     } catch (error) {
       setSaveError(
@@ -485,6 +713,32 @@ function SceneEditorWorkspace({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-lg"
+              onClick={handleUndo}
+              disabled={!canUndo || saving}
+              title="Undo (Ctrl+Z / Cmd+Z)"
+              aria-label="Undo last change"
+              className="h-9 w-9"
+            >
+              <Undo2 className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-lg"
+              onClick={handleRedo}
+              disabled={!canRedo || saving}
+              title="Redo (Ctrl+Shift+Z or Ctrl+Y / Cmd+Shift+Z)"
+              aria-label="Redo last undone change"
+              className="h-9 w-9"
+            >
+              <Redo2 className="size-4" />
+            </Button>
+          </div>
           <span className="hidden text-xs text-muted-foreground sm:inline">
             {saving
               ? "Saving..."
@@ -560,13 +814,15 @@ function SceneEditorWorkspace({
               backgroundColor={backgroundColor}
               elements={elements}
               assetsById={assetsById}
-              selectedId={selectedId}
+              selectedId={activeSelectedId}
               playheadMs={playheadMs}
               sceneDurationMs={sceneDurationMs}
               isPlaying={isPlaying}
               onSelect={setSelectedId}
               onChange={handleElementChange}
               onDelete={handleDeleteElement}
+              onBeginGesture={beginPointerSession}
+              onEndGesture={endPointerSession}
             />
             <p className="mt-2.5 text-center text-[11px] text-muted-foreground">
               Click an element to select, drag to move, or press Space to
@@ -575,7 +831,17 @@ function SceneEditorWorkspace({
           </Card>
         </div>
 
-        <div className="xl:sticky xl:top-20 xl:self-start">
+        <div className="space-y-4 xl:sticky xl:top-20 xl:self-start">
+          <SceneLayersPanel
+            elements={elements}
+            assetsById={assetsById}
+            selectedId={activeSelectedId}
+            onSelect={setSelectedId}
+            onToggleVisibility={handleToggleVisibility}
+            onToggleLock={handleToggleLock}
+            onMoveLayer={handleMoveLayer}
+          />
+
           <Card className="overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
               <h2 className="text-sm font-semibold text-foreground">
@@ -610,6 +876,8 @@ function SceneEditorWorkspace({
                 onSeek={handleSeek}
                 onChange={handleElementChange}
                 onDelete={() => handleDeleteElement(selectedElement.id)}
+                onEditStart={beginFieldSession}
+                onEditEnd={endFieldSession}
               />
             ) : (
               <div>
@@ -623,6 +891,8 @@ function SceneEditorWorkspace({
                   canvasHeight={canvasHeight}
                   onBackgroundColorChange={handleBackgroundColorChange}
                   onCanvasSizeChange={handleCanvasSizeChange}
+                  onEditStart={beginFieldSession}
+                  onEditEnd={endFieldSession}
                 />
               </div>
             )}
@@ -633,7 +903,7 @@ function SceneEditorWorkspace({
       <SceneTimeline
         elements={elements}
         assetsById={assetsById}
-        selectedId={selectedId}
+        selectedId={activeSelectedId}
         playheadMs={playheadMs}
         sceneDurationMs={sceneDurationMs}
         isPlaying={isPlaying}
@@ -642,6 +912,8 @@ function SceneEditorWorkspace({
         onSceneDurationChange={handleSceneDurationChange}
         onSelect={setSelectedId}
         onChangeElement={handleElementChange}
+        onBeginElementGesture={beginPointerSession}
+        onEndElementGesture={endPointerSession}
       />
 
       <SceneMediaPickerDialog
@@ -686,7 +958,7 @@ export function SceneEditor({
 
   return (
     <SceneEditorWorkspace
-      key={editor.loadKey}
+      key={`${editor.scene.id}:${editor.loadKey}`}
       projectId={projectId}
       project={editor.project}
       scene={editor.scene}

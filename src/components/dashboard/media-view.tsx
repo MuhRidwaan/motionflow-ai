@@ -17,6 +17,7 @@ import { AssetList } from "@/components/dashboard/asset-list"
 import { AssetPreviewDialog } from "@/components/dashboard/asset-preview-dialog"
 import { DeleteAssetDialog } from "@/components/dashboard/delete-asset-dialog"
 import { MediaDropzone } from "@/components/dashboard/media-dropzone"
+import { StorageStatusCard } from "@/components/dashboard/storage-status-card"
 import { UploadQueue } from "@/components/dashboard/upload-queue"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
@@ -324,6 +325,10 @@ export function MediaView({ projectId }: MediaViewProps) {
             </div>
           ) : null}
 
+          <StorageStatusCard
+            refreshKey={`${assets.length}:${totalSize}`}
+          />
+
           <MediaDropzone
             disabled={uploadDisabled}
             onFilesSelected={handleFilesSelected}
@@ -362,6 +367,7 @@ export function MediaView({ projectId }: MediaViewProps) {
       <DeleteAssetDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
+        projectId={projectId}
         assets={deletingAssets}
         onConfirm={handleDelete}
       />

@@ -19,6 +19,28 @@ export type CreateAssetInput = Pick<
   | "storagePath"
 >
 
+export interface AssetUsageScene {
+  id: string
+  name: string
+}
+
+export interface AssetUsageReport {
+  assetId: string
+  scenes: AssetUsageScene[]
+}
+
+export class AssetInUseError extends Error {
+  readonly usage: AssetUsageReport[]
+
+  constructor(usage: AssetUsageReport[]) {
+    super(
+      "One or more selected media files are still used by a scene. Remove them from those scenes first."
+    )
+    this.name = "AssetInUseError"
+    this.usage = usage
+  }
+}
+
 function validateAssetInput(data: CreateAssetInput): void {
   if (!data.id || !data.projectId) {
     throw new Error("Asset ID and project ID are required.")
@@ -93,7 +115,79 @@ export async function createAsset(data: CreateAssetInput): Promise<Asset> {
   })
 }
 
-/** Removes only the IndexedDB metadata row. */
+async function collectAssetUsage(
+  projectId: string,
+  assetIds: string[]
+): Promise<AssetUsageReport[]> {
+  const requestedIds = new Set(assetIds)
+
+  if (requestedIds.size === 0) {
+    return []
+  }
+
+  const elements = await db.sceneElements
+    .where("projectId")
+    .equals(projectId)
+    .toArray()
+  const sceneIdsByAsset = new Map<string, Set<string>>()
+
+  for (const element of elements) {
+    if (element.type !== "image" || !requestedIds.has(element.assetId)) {
+      continue
+    }
+
+    const sceneIds = sceneIdsByAsset.get(element.assetId) ?? new Set<string>()
+    sceneIds.add(element.sceneId)
+    sceneIdsByAsset.set(element.assetId, sceneIds)
+  }
+
+  if (sceneIdsByAsset.size === 0) {
+    return []
+  }
+
+  const allSceneIds = new Set<string>()
+
+  for (const sceneIds of sceneIdsByAsset.values()) {
+    for (const sceneId of sceneIds) {
+      allSceneIds.add(sceneId)
+    }
+  }
+
+  const scenes = await db.scenes.bulkGet(Array.from(allSceneIds))
+  const sceneNames = new Map<string, string>()
+
+  for (const scene of scenes) {
+    if (scene) {
+      sceneNames.set(scene.id, scene.name)
+    }
+  }
+
+  return Array.from(sceneIdsByAsset, ([assetId, sceneIds]) => ({
+    assetId,
+    scenes: Array.from(sceneIds)
+      .map((sceneId) => ({
+        id: sceneId,
+        name: sceneNames.get(sceneId) ?? "Unknown scene",
+      }))
+      .sort((first, second) => first.name.localeCompare(second.name)),
+  }))
+}
+
+/**
+ * Returns the scenes that still reference each selected image asset. The
+ * delete flow uses this before removing metadata so scene elements never end up
+ * pointing at a missing asset.
+ */
+export async function getAssetUsage(
+  projectId: string,
+  assetIds: string[]
+): Promise<AssetUsageReport[]> {
+  return db.transaction("r", db.sceneElements, db.scenes, () =>
+    collectAssetUsage(projectId, assetIds)
+  )
+}
+
+/** Removes only the IndexedDB metadata row for upload rollback flows. */
 export async function deleteAssetRecord(id: string): Promise<Asset | null> {
   return db.transaction("rw", db.assets, async () => {
     const asset = await db.assets.get(id)
@@ -109,28 +203,45 @@ export async function deleteAssetRecord(id: string): Promise<Asset | null> {
 
 /**
  * Metadata is removed first so a failed file deletion can never leave an asset
- * pointing at a missing file. The OPFS removal is still best effort.
+ * pointing at a missing file. Assets still referenced by a scene are rejected.
  */
 export async function deleteAsset(id: string): Promise<Asset | null> {
-  const asset = await deleteAssetRecord(id)
+  const existing = await db.assets.get(id)
 
-  if (!asset) {
+  if (!existing) {
     return null
   }
 
+  const deleted = await db.transaction(
+    "rw",
+    db.assets,
+    db.sceneElements,
+    db.scenes,
+    async () => {
+      const usage = await collectAssetUsage(existing.projectId, [id])
+
+      if (usage.length > 0) {
+        throw new AssetInUseError(usage)
+      }
+
+      await db.assets.delete(id)
+      return existing
+    }
+  )
+
   try {
-    await deleteMediaFile(asset.storagePath)
+    await deleteMediaFile(deleted.storagePath)
   } catch {
     // The metadata row is already gone; a leftover file can be cleaned later.
   }
 
-  return asset
+  return deleted
 }
 
 /**
- * Deletes several assets that belong to the given project. Metadata rows are
- * removed first in one transaction, then each stored file is removed best
- * effort. Assets from other projects are ignored so a bad ID cannot cross
+ * Deletes several assets that belong to the given project. The reference check
+ * and metadata removal run in one transaction, then each stored file is removed
+ * best effort. Assets from other projects are ignored so a bad ID cannot cross
  * project boundaries.
  */
 export async function deleteAssets(
@@ -144,18 +255,30 @@ export async function deleteAssets(
   const uniqueIds = Array.from(new Set(ids))
   const deleted: Asset[] = []
 
-  await db.transaction("rw", db.assets, async () => {
-    for (const id of uniqueIds) {
-      const asset = await db.assets.get(id)
+  await db.transaction(
+    "rw",
+    db.assets,
+    db.sceneElements,
+    db.scenes,
+    async () => {
+      const usage = await collectAssetUsage(projectId, uniqueIds)
 
-      if (!asset || asset.projectId !== projectId) {
-        continue
+      if (usage.length > 0) {
+        throw new AssetInUseError(usage)
       }
 
-      await db.assets.delete(id)
-      deleted.push(asset)
+      for (const id of uniqueIds) {
+        const asset = await db.assets.get(id)
+
+        if (!asset || asset.projectId !== projectId) {
+          continue
+        }
+
+        await db.assets.delete(id)
+        deleted.push(asset)
+      }
     }
-  })
+  )
 
   await Promise.allSettled(
     deleted.map((asset) => deleteMediaFile(asset.storagePath))

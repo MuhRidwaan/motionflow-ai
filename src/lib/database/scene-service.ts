@@ -103,6 +103,7 @@ export async function createScene(data: CreateSceneInput): Promise<string> {
       createdAt: now,
       updatedAt: now,
     });
+    await db.projects.update(data.projectId, { updatedAt: now });
   });
 
   return id;
@@ -112,13 +113,14 @@ export async function updateScene(
   id: string,
   data: UpdateSceneInput
 ): Promise<void> {
+  const now = new Date();
   const changes: Partial<
     Pick<
       Scene,
       "name" | "description" | "duration" | "backgroundColor" | "updatedAt"
     >
   > = {
-    updatedAt: new Date(),
+    updatedAt: now,
   };
 
   if (data.name !== undefined) {
@@ -137,7 +139,7 @@ export async function updateScene(
     changes.backgroundColor = normalizeBackgroundColor(data.backgroundColor);
   }
 
-  await db.transaction("rw", db.scenes, async () => {
+  await db.transaction("rw", db.projects, db.scenes, async () => {
     const scene = await db.scenes.get(id);
 
     if (!scene) {
@@ -145,31 +147,45 @@ export async function updateScene(
     }
 
     await db.scenes.update(id, changes);
+    await db.projects.update(scene.projectId, { updatedAt: now });
   });
 }
 
 export async function deleteScene(id: string): Promise<void> {
-  await db.transaction("rw", db.scenes, db.sceneElements, async () => {
-    const scene = await db.scenes.get(id);
+  await db.transaction(
+    "rw",
+    db.projects,
+    db.scenes,
+    db.sceneElements,
+    async () => {
+      const scene = await db.scenes.get(id);
 
-    if (!scene) {
-      return;
-    }
-
-    await db.sceneElements.where("sceneId").equals(id).delete();
-    await db.scenes.delete(id);
-
-    const remainingScenes = await db.scenes
-      .where("projectId")
-      .equals(scene.projectId)
-      .sortBy("order");
-
-    for (const [index, remainingScene] of remainingScenes.entries()) {
-      if (remainingScene.order !== index) {
-        await db.scenes.update(remainingScene.id, { order: index });
+      if (!scene) {
+        return;
       }
+
+      const now = new Date();
+
+      await db.sceneElements.where("sceneId").equals(id).delete();
+      await db.scenes.delete(id);
+
+      const remainingScenes = await db.scenes
+        .where("projectId")
+        .equals(scene.projectId)
+        .sortBy("order");
+
+      for (const [index, remainingScene] of remainingScenes.entries()) {
+        if (remainingScene.order !== index) {
+          await db.scenes.update(remainingScene.id, {
+            order: index,
+            updatedAt: now,
+          });
+        }
+      }
+
+      await db.projects.update(scene.projectId, { updatedAt: now });
     }
-  });
+  );
 }
 
 /**
@@ -180,7 +196,7 @@ export async function moveScene(
   id: string,
   direction: MoveSceneDirection
 ): Promise<boolean> {
-  return db.transaction("rw", db.scenes, async () => {
+  return db.transaction("rw", db.projects, db.scenes, async () => {
     const scene = await db.scenes.get(id);
 
     if (!scene) {
@@ -207,14 +223,20 @@ export async function moveScene(
     reorderedScenes.splice(targetIndex, 0, movedScene);
 
     const now = new Date();
+    let changed = false;
 
     for (const [index, item] of reorderedScenes.entries()) {
       if (item.order !== index) {
+        changed = true;
         await db.scenes.update(item.id, {
           order: index,
           updatedAt: now,
         });
       }
+    }
+
+    if (changed) {
+      await db.projects.update(scene.projectId, { updatedAt: now });
     }
 
     return true;

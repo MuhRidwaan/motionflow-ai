@@ -18,6 +18,8 @@ import {
   MIN_ELEMENT_SIZE,
   MIN_FONT_SIZE_RATIO,
   clamp,
+  isElementLocked,
+  isElementVisible,
 } from "@/lib/scene-editor"
 
 interface SceneEditorCanvasProps {
@@ -33,6 +35,8 @@ interface SceneEditorCanvasProps {
   onSelect: (id: string | null) => void
   onChange: (element: SceneElement) => void
   onDelete: (id: string) => void
+  onBeginGesture: () => void
+  onEndGesture: () => void
 }
 
 interface DragState {
@@ -107,6 +111,8 @@ interface CanvasElementProps {
   onSelect: (id: string) => void
   onChange: (element: SceneElement) => void
   onFocusCanvas: () => void
+  onBeginGesture: () => void
+  onEndGesture: () => void
 }
 
 function CanvasElement({
@@ -122,9 +128,12 @@ function CanvasElement({
   onSelect,
   onChange,
   onFocusCanvas,
+  onBeginGesture,
+  onEndGesture,
 }: CanvasElementProps) {
   const [drag, setDrag] = useState<DragState | null>(null)
   const [resize, setResize] = useState<ResizeState | null>(null)
+  const locked = isElementLocked(element)
 
   function beginDrag(event: React.PointerEvent<HTMLDivElement>) {
     if (event.pointerType === "mouse" && event.button !== 0) {
@@ -135,6 +144,12 @@ function CanvasElement({
     onSelect(element.id)
     onFocusCanvas()
 
+    // Locked layers stay selectable so they can be unlocked, but they never
+    // start a transform gesture on the canvas.
+    if (locked) {
+      return
+    }
+
     const stage = event.currentTarget.parentElement
 
     if (!stage) {
@@ -143,6 +158,7 @@ function CanvasElement({
 
     const rect = stage.getBoundingClientRect()
     event.currentTarget.setPointerCapture(event.pointerId)
+    onBeginGesture()
     setDrag({
       pointerId: event.pointerId,
       startClientX: event.clientX,
@@ -181,6 +197,7 @@ function CanvasElement({
   function endDrag(event: React.PointerEvent<HTMLDivElement>) {
     if (drag?.pointerId === event.pointerId) {
       setDrag(null)
+      onEndGesture()
     }
   }
 
@@ -197,6 +214,10 @@ function CanvasElement({
     onSelect(element.id)
     onFocusCanvas()
 
+    if (locked) {
+      return
+    }
+
     const stage = event.currentTarget.closest("[data-canvas-stage]")
 
     if (!stage) {
@@ -205,6 +226,7 @@ function CanvasElement({
 
     const rect = stage.getBoundingClientRect()
     event.currentTarget.setPointerCapture(event.pointerId)
+    onBeginGesture()
     setResize({
       pointerId: event.pointerId,
       startClientX: event.clientX,
@@ -246,6 +268,7 @@ function CanvasElement({
   function endResize(event: React.PointerEvent<HTMLSpanElement>) {
     if (resize?.pointerId === event.pointerId) {
       setResize(null)
+      onEndGesture()
     }
   }
 
@@ -271,6 +294,11 @@ function CanvasElement({
         onDoubleClick={(event) => {
           event.stopPropagation()
           onSelect(element.id)
+
+          if (locked) {
+            return
+          }
+
           const textInput = document.getElementById("element-text")
           if (textInput instanceof HTMLTextAreaElement) {
             textInput.focus()
@@ -278,7 +306,8 @@ function CanvasElement({
           }
         }}
         className={cn(
-          "absolute min-h-[1em] cursor-move touch-none rounded-sm outline-none select-none",
+          "absolute min-h-[1em] touch-none rounded-sm outline-none select-none",
+          locked ? "cursor-pointer" : "cursor-move",
           selectionClass
         )}
         style={{
@@ -321,7 +350,8 @@ function CanvasElement({
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       className={cn(
-        "group absolute cursor-move touch-none rounded-sm outline-none select-none",
+        "group absolute touch-none rounded-sm outline-none select-none",
+        locked ? "cursor-pointer" : "cursor-move",
         selectionClass
       )}
       style={{
@@ -340,7 +370,7 @@ function CanvasElement({
         {asset ? <CanvasImage asset={asset} /> : <MissingImage />}
       </div>
 
-      {selected && !isPlaying ? (
+      {selected && !isPlaying && !locked ? (
         <span
           role="presentation"
           aria-hidden="true"
@@ -374,6 +404,8 @@ export function SceneEditorCanvas({
   onSelect,
   onChange,
   onDelete,
+  onBeginGesture,
+  onEndGesture,
 }: SceneEditorCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const safeWidth = Math.max(1, Math.round(canvasWidth))
@@ -428,6 +460,10 @@ export function SceneEditorCanvas({
         }}
       >
         {elements.map((element) => {
+          if (!isElementVisible(element)) {
+            return null
+          }
+
           const evaluated = evaluateElementAtTime(
             element,
             playheadMs,
@@ -460,6 +496,8 @@ export function SceneEditorCanvas({
               }}
               onChange={onChange}
               onFocusCanvas={focusCanvas}
+              onBeginGesture={onBeginGesture}
+              onEndGesture={onEndGesture}
             />
           )
         })}

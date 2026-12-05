@@ -28,7 +28,7 @@ import {
   upsertKeyframeAtTime,
 } from "@/lib/animation"
 import type { Asset, SceneElement } from "@/lib/database/types"
-import { clamp } from "@/lib/scene-editor"
+import { clamp, getSceneElementLabel } from "@/lib/scene-editor"
 import { MAX_SCENE_DURATION } from "@/lib/scene-meta"
 
 interface SceneTimelineProps {
@@ -43,6 +43,8 @@ interface SceneTimelineProps {
   onSceneDurationChange: (seconds: number) => void
   onSelect: (id: string | null) => void
   onChangeElement: (element: SceneElement) => void
+  onBeginElementGesture: () => void
+  onEndElementGesture: () => void
 }
 
 const RULER_STEPS_MS = [
@@ -62,18 +64,6 @@ function pickRulerStepMs(durationMs: number): number {
 function formatTickLabel(timeMs: number): string {
   const seconds = timeMs / 1000
   return Number.isInteger(seconds) ? `${seconds}s` : `${seconds.toFixed(1)}s`
-}
-
-function getElementLabel(
-  element: SceneElement,
-  assetsById: Map<string, Asset>
-): string {
-  if (element.type === "text") {
-    const trimmed = element.text.trim()
-    return trimmed ? trimmed : "Empty text"
-  }
-
-  return assetsById.get(element.assetId)?.name ?? "Image"
 }
 
 interface ClipDragState {
@@ -103,6 +93,8 @@ function TimelineTrackRow({
   onSelect,
   onSeek,
   onChange,
+  onBeginGesture,
+  onEndGesture,
 }: {
   element: SceneElement
   label: string
@@ -112,6 +104,8 @@ function TimelineTrackRow({
   onSelect: (id: string) => void
   onSeek: (timeMs: number) => void
   onChange: (element: SceneElement) => void
+  onBeginGesture: () => void
+  onEndGesture: () => void
 }) {
   const laneRef = useRef<HTMLDivElement>(null)
   const [clipDrag, setClipDrag] = useState<ClipDragState | null>(null)
@@ -143,6 +137,7 @@ function TimelineTrackRow({
 
     const rect = lane.getBoundingClientRect()
     event.currentTarget.setPointerCapture(event.pointerId)
+    onBeginGesture()
     setClipDrag({
       pointerId: event.pointerId,
       mode,
@@ -206,6 +201,7 @@ function TimelineTrackRow({
   function endClipDrag(event: React.PointerEvent<HTMLElement>) {
     if (clipDrag?.pointerId === event.pointerId) {
       setClipDrag(null)
+      onEndGesture()
     }
   }
 
@@ -229,6 +225,7 @@ function TimelineTrackRow({
 
     const rect = lane.getBoundingClientRect()
     event.currentTarget.setPointerCapture(event.pointerId)
+    onBeginGesture()
     setKfDrag({
       pointerId: event.pointerId,
       keyframeId,
@@ -275,6 +272,7 @@ function TimelineTrackRow({
   function endKeyframeDrag(event: React.PointerEvent<HTMLButtonElement>) {
     if (kfDrag?.pointerId === event.pointerId) {
       setKfDrag(null)
+      onEndGesture()
     }
   }
 
@@ -406,6 +404,8 @@ export function SceneTimeline({
   onSceneDurationChange,
   onSelect,
   onChangeElement,
+  onBeginElementGesture,
+  onEndElementGesture,
 }: SceneTimelineProps) {
   const rulerRef = useRef<HTMLDivElement>(null)
   const [scrubPointerId, setScrubPointerId] = useState<number | null>(null)
@@ -687,13 +687,15 @@ export function SceneTimeline({
                 <TimelineTrackRow
                   key={element.id}
                   element={element}
-                  label={getElementLabel(element, assetsById)}
+                  label={getSceneElementLabel(element, assetsById)}
                   selected={element.id === selectedId}
                   playheadMs={playheadMs}
                   sceneDurationMs={sceneDurationMs}
                   onSelect={onSelect}
                   onSeek={onSeek}
                   onChange={onChangeElement}
+                  onBeginGesture={onBeginElementGesture}
+                  onEndGesture={onEndElementGesture}
                 />
               ))
             )}

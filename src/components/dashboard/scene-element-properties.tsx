@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Diamond, ImageOff, Plus, Trash2 } from "lucide-react"
+import { Diamond, ImageOff, Lock, Plus, Trash2 } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -118,6 +118,8 @@ function NumberField({
   decimals = 0,
   onChange,
   suffix,
+  onEditStart,
+  onEditEnd,
 }: {
   id: string
   label: string
@@ -128,6 +130,8 @@ function NumberField({
   decimals?: number
   onChange: (value: number) => void
   suffix?: string
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const formattedValue = String(roundToDecimals(value, decimals))
@@ -156,7 +160,10 @@ function NumberField({
           min={min}
           max={max}
           step={step}
-          onFocus={() => setDraft(formattedValue)}
+          onFocus={() => {
+            setDraft(formattedValue)
+            onEditStart?.()
+          }}
           onChange={(event) => {
             const raw = event.target.value
             setDraft(raw)
@@ -182,6 +189,7 @@ function NumberField({
             if (draft !== null) {
               commitDraft(draft)
             }
+            onEditEnd?.()
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -208,11 +216,15 @@ function ColorField({
   label,
   value,
   onChange,
+  onEditStart,
+  onEditEnd,
 }: {
   id: string
   label: string
   value: string
   onChange: (value: string) => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const [hexDraft, setHexDraft] = useState<string | null>(null)
   const displayHex = hexDraft ?? value
@@ -224,6 +236,9 @@ function ColorField({
           id={id}
           type="color"
           value={value}
+          onPointerDown={onEditStart}
+          onFocus={onEditStart}
+          onBlur={onEditEnd}
           onChange={(event) => {
             setHexDraft(null)
             onChange(event.target.value.toLowerCase())
@@ -236,7 +251,10 @@ function ColorField({
           value={displayHex}
           maxLength={7}
           spellCheck={false}
-          onFocus={() => setHexDraft(value)}
+          onFocus={() => {
+            setHexDraft(value)
+            onEditStart?.()
+          }}
           onChange={(event) => {
             const raw = event.target.value
             setHexDraft(raw)
@@ -246,7 +264,10 @@ function ColorField({
               onChange(normalized)
             }
           }}
-          onBlur={() => setHexDraft(null)}
+          onBlur={() => {
+            setHexDraft(null)
+            onEditEnd?.()
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.currentTarget.blur()
@@ -293,6 +314,8 @@ function SharedElementAnimationSections({
   onSeek,
   onChange,
   onDelete,
+  onEditStart,
+  onEditEnd,
 }: {
   element: SceneElement
   canvasWidth: number
@@ -302,6 +325,8 @@ function SharedElementAnimationSections({
   onSeek: (timeMs: number) => void
   onChange: (element: SceneElement) => void
   onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const evaluated = evaluateElementAtTime(element, playheadMs, sceneDurationMs)
   const keyframes = sortKeyframes(element.keyframes)
@@ -370,6 +395,8 @@ function SharedElementAnimationSections({
                 ),
               })
             }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-y"
@@ -387,6 +414,8 @@ function SharedElementAnimationSections({
                 ),
               })
             }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
 
@@ -401,6 +430,8 @@ function SharedElementAnimationSections({
             decimals={2}
             suffix="×"
             onChange={(scale) => updateTransform({ scale })}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-opacity"
@@ -411,6 +442,8 @@ function SharedElementAnimationSections({
             step={0.05}
             decimals={2}
             onChange={(opacity) => updateTransform({ opacity })}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-rotation"
@@ -421,6 +454,8 @@ function SharedElementAnimationSections({
             step={1}
             suffix="°"
             onChange={(rotation) => updateTransform({ rotation })}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
       </PropertiesSection>
@@ -504,6 +539,8 @@ function SharedElementAnimationSections({
                 endTimeMs: timing.endTimeMs,
               })
             }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-end-time"
@@ -526,6 +563,8 @@ function SharedElementAnimationSections({
                 endTimeMs: nextEndMs,
               })
             }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
       </PropertiesSection>
@@ -546,6 +585,8 @@ function TextElementProperties({
   onSeek,
   onChange,
   onDelete,
+  onEditStart,
+  onEditEnd,
 }: {
   element: SceneTextElement
   canvasWidth: number
@@ -555,6 +596,8 @@ function TextElementProperties({
   onSeek: (timeMs: number) => void
   onChange: (element: SceneTextElement) => void
   onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const width = fractionToPx(element.width, canvasWidth)
   const fontSize = fractionToPx(element.fontSize, canvasWidth)
@@ -569,6 +612,8 @@ function TextElementProperties({
             onChange={(event) =>
               onChange({ ...element, text: event.target.value })
             }
+            onFocus={onEditStart}
+            onBlur={onEditEnd}
             rows={3}
             maxLength={2000}
             placeholder="Type your text..."
@@ -582,6 +627,8 @@ function TextElementProperties({
             label="Color"
             value={element.color}
             onChange={(color) => onChange({ ...element, color })}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-font-size"
@@ -600,6 +647,8 @@ function TextElementProperties({
                 ),
               })
             }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
 
@@ -640,6 +689,8 @@ function TextElementProperties({
                 width: nextWidth,
               })
             }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
       </PropertiesSection>
@@ -653,6 +704,8 @@ function TextElementProperties({
         onSeek={onSeek}
         onChange={(updated) => onChange(updated as SceneTextElement)}
         onDelete={onDelete}
+        onEditStart={onEditStart}
+        onEditEnd={onEditEnd}
       />
     </div>
   )
@@ -668,6 +721,8 @@ function ImageElementProperties({
   onSeek,
   onChange,
   onDelete,
+  onEditStart,
+  onEditEnd,
 }: {
   element: SceneImageElement
   canvasWidth: number
@@ -678,6 +733,8 @@ function ImageElementProperties({
   onSeek: (timeMs: number) => void
   onChange: (element: SceneImageElement) => void
   onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const width = fractionToPx(element.width, canvasWidth)
   const height = fractionToPx(element.height, canvasHeight)
@@ -725,6 +782,8 @@ function ImageElementProperties({
                 width: nextWidth,
               })
             }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="element-height"
@@ -745,6 +804,8 @@ function ImageElementProperties({
                 height: nextHeight,
               })
             }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
       </PropertiesSection>
@@ -758,6 +819,8 @@ function ImageElementProperties({
         onSeek={onSeek}
         onChange={(updated) => onChange(updated as SceneImageElement)}
         onDelete={onDelete}
+        onEditStart={onEditStart}
+        onEditEnd={onEditEnd}
       />
     </div>
   )
@@ -773,6 +836,8 @@ export function SceneElementProperties({
   onSeek,
   onChange,
   onDelete,
+  onEditStart,
+  onEditEnd,
 }: {
   element: SceneElement
   canvasWidth: number
@@ -783,34 +848,54 @@ export function SceneElementProperties({
   onSeek: (timeMs: number) => void
   onChange: (element: SceneElement) => void
   onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
-  if (element.type === "text") {
-    return (
-      <TextElementProperties
-        element={element}
-        canvasWidth={canvasWidth}
-        canvasHeight={canvasHeight}
-        playheadMs={playheadMs}
-        sceneDurationMs={sceneDurationMs}
-        onSeek={onSeek}
-        onChange={onChange}
-        onDelete={onDelete}
-      />
-    )
-  }
+  const locked = element.locked === true
 
   return (
-    <ImageElementProperties
-      element={element}
-      canvasWidth={canvasWidth}
-      canvasHeight={canvasHeight}
-      playheadMs={playheadMs}
-      sceneDurationMs={sceneDurationMs}
-      asset={asset}
-      onSeek={onSeek}
-      onChange={onChange}
-      onDelete={onDelete}
-    />
+    <fieldset
+      disabled={locked}
+      className="m-0 min-w-0 border-0 p-0 disabled:opacity-100"
+    >
+      {locked ? (
+        <div className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-[11px] text-amber-800">
+          <Lock className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            This layer is locked. Unlock it from the Layers panel to edit it.
+          </span>
+        </div>
+      ) : null}
+
+      {element.type === "text" ? (
+        <TextElementProperties
+          element={element}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+      ) : (
+        <ImageElementProperties
+          element={element}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          asset={asset}
+          onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+      )}
+    </fieldset>
   )
 }
 
@@ -820,12 +905,16 @@ export function SceneCanvasSettings({
   canvasHeight,
   onBackgroundColorChange,
   onCanvasSizeChange,
+  onEditStart,
+  onEditEnd,
 }: {
   backgroundColor: string
   canvasWidth: number
   canvasHeight: number
   onBackgroundColorChange: (color: string) => void
   onCanvasSizeChange: (width: number, height: number) => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
 }) {
   const preset = findCanvasPreset(canvasWidth, canvasHeight)
   const presetValue = preset
@@ -843,6 +932,8 @@ export function SceneCanvasSettings({
           label="Background"
           value={backgroundColor}
           onChange={onBackgroundColorChange}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
         />
 
         <div className="flex flex-wrap gap-1.5">
@@ -903,6 +994,8 @@ export function SceneCanvasSettings({
             max={MAX_CANVAS_SIZE}
             suffix="px"
             onChange={(next) => onCanvasSizeChange(next, canvasHeight)}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
           <NumberField
             id="canvas-height"
@@ -912,6 +1005,8 @@ export function SceneCanvasSettings({
             max={MAX_CANVAS_SIZE}
             suffix="px"
             onChange={(next) => onCanvasSizeChange(canvasWidth, next)}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
           />
         </div>
 
