@@ -184,6 +184,26 @@ export const imageAcceptAttribute = [
   ...Array.from(new Set(imageFormats.flatMap((format) => format.mimeTypes))),
 ].join(",")
 
+const visualFormats = supportedMediaFormats.filter(
+  (format) => format.type === "image" || format.type === "video"
+)
+
+/**
+ * Upload filter for surfaces that accept visual media only (Scene Editor).
+ * Audio formats stay excluded until an audio element exists.
+ */
+export const imageVideoAcceptAttribute = [
+  ...Array.from(
+    new Set(
+      visualFormats.flatMap((format) => [
+        `.${format.extension}`,
+        ...format.aliases.map((alias) => `.${alias}`),
+      ])
+    )
+  ),
+  ...Array.from(new Set(visualFormats.flatMap((format) => format.mimeTypes))),
+].join(",")
+
 export function findFormatByExtension(
   extension: string
 ): SupportedMediaFormat | undefined {

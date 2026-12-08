@@ -7,7 +7,7 @@ import {
   ArrowLeft,
   Check,
   Clapperboard,
-  ImagePlus,
+  Images,
   LoaderCircle,
   Redo2,
   RefreshCw,
@@ -38,6 +38,7 @@ import {
 import {
   saveSceneEditor,
   verifyImageAssetAvailable,
+  verifyVideoAssetAvailable,
 } from "@/lib/database/scene-element-service"
 import type {
   Asset,
@@ -58,6 +59,7 @@ import {
   clamp,
   createImageElement,
   createTextElement,
+  createVideoElement,
   moveLayer,
   normalizeLayerStack,
   toggleElementLock,
@@ -234,7 +236,8 @@ function SceneEditorWorkspace({
   const activeSelectedId = selectedElement ? selectedId : null
 
   const selectedAsset =
-    selectedElement?.type === "image"
+    selectedElement &&
+    (selectedElement.type === "image" || selectedElement.type === "video")
       ? (assetsById.get(selectedElement.assetId) ?? null)
       : null
 
@@ -571,6 +574,55 @@ function SceneEditorWorkspace({
     setPickerOpen(false)
   }
 
+  async function handleAddVideo(asset: Asset) {
+    const verifiedAsset = await verifyVideoAssetAvailable(projectId, asset.id)
+    const element: SceneElement = {
+      ...createVideoElement({
+        projectId,
+        sceneId: scene.id,
+        asset: verifiedAsset,
+        canvasWidth,
+        canvasHeight,
+        sceneDurationMs,
+      }),
+      scale: 1,
+      opacity: 1,
+      rotation: 0,
+      keyframes: [],
+      visible: true,
+      locked: false,
+    }
+
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        {
+          ...element,
+          zIndex: previous.elements.length,
+        },
+      ],
+    }))
+    setSelectedId(element.id)
+    setPickerOpen(false)
+  }
+
+  async function handleAddMediaAsset(asset: Asset) {
+    if (asset.type === "image") {
+      await handleAddImage(asset)
+      return
+    }
+
+    if (asset.type === "video") {
+      await handleAddVideo(asset)
+      return
+    }
+
+    throw new Error(
+      "Audio files cannot be added to the scene canvas yet. Use an image or video."
+    )
+  }
+
   function handleDeleteElement(id: string) {
     commitChange((previous) => {
       const nextElements = previous.elements.filter(
@@ -806,8 +858,8 @@ function SceneEditorWorkspace({
                 onClick={() => setPickerOpen(true)}
                 className="h-8 gap-1.5 px-3 text-xs"
               >
-                <ImagePlus className="size-3.5 text-indigo-600" />
-                Add Image
+                <Images className="size-3.5 text-indigo-600" />
+                Add Media
               </Button>
             </div>
             <span className="px-1 text-xs text-muted-foreground">
@@ -846,7 +898,9 @@ function SceneEditorWorkspace({
               {selectedElement
                 ? selectedElement.type === "text"
                   ? "Text Properties"
-                  : "Image Properties"
+                  : selectedElement.type === "video"
+                    ? "Video Properties"
+                    : "Image Properties"
                 : "Scene Settings"}
             </h2>
             {selectedElement ? (
@@ -921,7 +975,7 @@ function SceneEditorWorkspace({
         projectId={projectId}
         sceneId={scene.id}
         assets={localAssets}
-        onSelect={handleAddImage}
+        onSelect={handleAddMediaAsset}
         onUploaded={handleAssetUploaded}
       />
     </div>

@@ -1,7 +1,15 @@
 "use client"
 
 import { useState } from "react"
-import { Diamond, ImageOff, Lock, Plus, Trash2 } from "lucide-react"
+import {
+  Diamond,
+  ImageOff,
+  Lock,
+  Plus,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -32,8 +40,13 @@ import type {
   SceneElement,
   SceneImageElement,
   SceneTextElement,
+  SceneVideoElement,
 } from "@/lib/database/types"
-import { formatDimensions, formatFileSize } from "@/lib/media/media-format"
+import {
+  formatDimensions,
+  formatFileSize,
+  formatMediaDuration,
+} from "@/lib/media/media-format"
 import {
   CANVAS_PRESETS,
   MAX_CANVAS_SIZE,
@@ -300,7 +313,11 @@ function DeleteElementButton({
       aria-label={`Delete selected ${element.type}`}
     >
       <Trash2 className="size-3.5" />
-      {element.type === "text" ? "Delete text" : "Delete image"}
+      {element.type === "text"
+        ? "Delete text"
+        : element.type === "video"
+          ? "Delete video"
+          : "Delete image"}
     </Button>
   )
 }
@@ -826,6 +843,174 @@ function ImageElementProperties({
   )
 }
 
+function VideoElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  asset,
+  onSeek,
+  onChange,
+  onDelete,
+  onEditStart,
+  onEditEnd,
+}: {
+  element: SceneVideoElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  asset: Asset | null
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneVideoElement) => void
+  onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
+}) {
+  const width = fractionToPx(element.width, canvasWidth)
+  const height = fractionToPx(element.height, canvasHeight)
+  const volume = clamp(element.volume ?? 1, 0, 1)
+  const muted = element.muted !== false
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Video">
+        {asset ? (
+          <div className="rounded-lg border border-border bg-muted/20 px-2.5 py-2">
+            <p className="truncate text-xs font-medium text-foreground">
+              {asset.name}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {formatDimensions(asset.width, asset.height)} ·{" "}
+              {formatFileSize(asset.size)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Original duration {formatMediaDuration(asset.duration)}
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800">
+            <ImageOff className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              This video is no longer in the project library. Delete the element
+              or add the video again.
+            </span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="element-width"
+            label="Width"
+            value={width}
+            min={1}
+            max={canvasWidth}
+            suffix="px"
+            onChange={(next) => {
+              const nextWidth = clamp(
+                pxToFraction(next, canvasWidth),
+                0.02,
+                1
+              )
+
+              onChange({
+                ...element,
+                width: nextWidth,
+              })
+            }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+          <NumberField
+            id="element-height"
+            label="Height"
+            value={height}
+            min={1}
+            max={canvasHeight}
+            suffix="px"
+            onChange={(next) => {
+              const nextHeight = clamp(
+                pxToFraction(next, canvasHeight),
+                0.02,
+                1
+              )
+
+              onChange({
+                ...element,
+                height: nextHeight,
+              })
+            }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Playback audio">
+        <Field label="Volume" htmlFor="element-volume">
+          <div className="flex items-center gap-2">
+            <input
+              id="element-volume"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(volume * 100)}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  volume: Number(event.target.value) / 100,
+                })
+              }
+              onFocus={onEditStart}
+              onBlur={onEditEnd}
+              className="h-1.5 flex-1 cursor-pointer accent-indigo-600"
+            />
+            <span className="w-9 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+              {Math.round(volume * 100)}%
+            </span>
+          </div>
+        </Field>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={muted}
+          onClick={() => onChange({ ...element, muted: !muted })}
+          className="h-8 w-full justify-start gap-1.5 text-xs"
+        >
+          {muted ? (
+            <VolumeX className="size-3.5 text-rose-600" />
+          ) : (
+            <Volume2 className="size-3.5 text-emerald-600" />
+          )}
+          {muted ? "Muted" : "Sound on"}
+        </Button>
+
+        <p className="text-[11px] text-muted-foreground">
+          Videos are muted by default. Unmute to hear audio during preview
+          playback. Mute overrides the volume level.
+        </p>
+      </PropertiesSection>
+
+      <SharedElementAnimationSections
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        onSeek={onSeek}
+        onChange={(updated) => onChange(updated as SceneVideoElement)}
+        onDelete={onDelete}
+        onEditStart={onEditStart}
+        onEditEnd={onEditEnd}
+      />
+    </div>
+  )
+}
+
 export function SceneElementProperties({
   element,
   canvasWidth,
@@ -874,6 +1059,20 @@ export function SceneElementProperties({
           canvasHeight={canvasHeight}
           playheadMs={playheadMs}
           sceneDurationMs={sceneDurationMs}
+          onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+      ) : element.type === "video" ? (
+        <VideoElementProperties
+          element={element}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          asset={asset}
           onSeek={onSeek}
           onChange={onChange}
           onDelete={onDelete}

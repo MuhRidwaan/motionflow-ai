@@ -26,7 +26,7 @@ import { useMediaUpload } from "@/hooks/use-media-upload"
 import { useOpfsSupport } from "@/hooks/use-opfs-support"
 import { useProjectAssets } from "@/hooks/use-project-assets"
 import { deleteAssets } from "@/lib/database/asset-service"
-import { addImageAssetsToScene } from "@/lib/database/scene-element-service"
+import { addMediaAssetsToScene } from "@/lib/database/scene-element-service"
 import { getScene } from "@/lib/database/scene-service"
 import type { Asset, Scene } from "@/lib/database/types"
 import { getErrorMessage } from "@/lib/errors"
@@ -137,13 +137,13 @@ export function MediaView({ projectId }: MediaViewProps) {
       return
     }
 
-    const imageIds = selected
-      .filter((asset) => asset.type === "image")
+    const mediaIds = selected
+      .filter((asset) => asset.type === "image" || asset.type === "video")
       .map((asset) => asset.id)
 
-    if (imageIds.length === 0) {
+    if (mediaIds.length === 0) {
       setActionError(
-        "Only image files can be added to the scene canvas right now. Video and audio elements will be supported in Timeline & Animation."
+        "Only images and videos can be added to the scene canvas right now. Audio elements will be supported in a later stage."
       )
       return
     }
@@ -153,7 +153,7 @@ export function MediaView({ projectId }: MediaViewProps) {
     setActionError(null)
 
     try {
-      await addImageAssetsToScene(projectId, targetScene.id, imageIds)
+      await addMediaAssetsToScene(projectId, targetScene.id, mediaIds)
       router.push(`/dashboard/projects/${projectId}/scenes/${targetScene.id}`)
     } catch (addError) {
       setActionError(

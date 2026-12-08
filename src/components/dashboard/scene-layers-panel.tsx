@@ -12,6 +12,7 @@ import {
   Lock,
   Unlock,
   Type,
+  Video as VideoIcon,
 } from "lucide-react"
 import { cn } from "cn"
 
@@ -130,7 +131,7 @@ export function SceneLayersPanel({
           </span>
           <p className="text-xs font-medium text-foreground">No layers yet</p>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Add text or an image to start building this scene.
+            Add text, an image, or a video to start building this scene.
           </p>
         </div>
       ) : (
@@ -163,12 +164,16 @@ export function SceneLayersPanel({
                         "flex size-6 shrink-0 items-center justify-center rounded-md",
                         element.type === "text"
                           ? "bg-indigo-50 text-indigo-600"
-                          : "bg-emerald-50 text-emerald-600",
+                          : element.type === "video"
+                            ? "bg-sky-50 text-sky-600"
+                            : "bg-emerald-50 text-emerald-600",
                         !visible && "opacity-50"
                       )}
                     >
                       {element.type === "text" ? (
                         <Type className="size-3.5" />
+                      ) : element.type === "video" ? (
+                        <VideoIcon className="size-3.5" />
                       ) : (
                         <ImageIcon className="size-3.5" />
                       )}
@@ -185,7 +190,11 @@ export function SceneLayersPanel({
                         {label}
                       </span>
                       <span className="block text-[10px] text-muted-foreground">
-                        {element.type === "text" ? "Text" : "Image"}
+                        {element.type === "text"
+                          ? "Text"
+                          : element.type === "video"
+                            ? "Video"
+                            : "Image"}
                         {!visible ? " · Hidden" : ""}
                         {locked ? " · Locked" : ""}
                       </span>

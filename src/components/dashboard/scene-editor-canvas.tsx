@@ -1,18 +1,24 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ImageOff } from "lucide-react"
 import { cn } from "cn"
 
 import { useAssetPreviewUrl } from "@/hooks/use-asset-preview-url"
 import {
   MAX_POSITION_FRACTION,
+  MIN_CLIP_DURATION_MS,
   MIN_POSITION_FRACTION,
   evaluateElementAtTime,
+  resolveElementTiming,
   updateElementTransformAtTime,
   type EvaluatedElementState,
 } from "@/lib/animation"
-import type { Asset, SceneElement } from "@/lib/database/types"
+import type {
+  Asset,
+  SceneElement,
+  SceneVideoElement,
+} from "@/lib/database/types"
 import {
   MAX_FONT_SIZE_RATIO,
   MIN_ELEMENT_SIZE,
@@ -95,6 +101,144 @@ function MissingImage() {
       <ImageOff className="size-5" />
       <span className="text-[10px] font-medium">Media missing</span>
     </span>
+  )
+}
+
+interface CanvasVideoProps {
+  element: SceneVideoElement
+  asset: Asset
+  isPlaying: boolean
+  playheadMs: number
+  sceneDurationMs: number
+}
+
+/**
+ * Video preview driven by the single GSAP playhead. The native video element is
+ * only used as a renderer: the editor playhead decides the source time, and the
+ * video is asked to play/pause to match. Audio stays muted unless the element is
+ * explicitly unmuted in the properties panel.
+ */
+function CanvasVideo({
+  element,
+  asset,
+  isPlaying,
+  playheadMs,
+  sceneDurationMs,
+}: CanvasVideoProps) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const { status, url } = useAssetPreviewUrl(asset)
+  const timing = resolveElementTiming(element, sceneDurationMs)
+  const volume = clamp(element.volume ?? 1, 0, 1)
+  const muted = element.muted !== false
+
+  function resolvePlaybackSeconds(): number {
+    const clipDurationMs = Math.max(
+      MIN_CLIP_DURATION_MS,
+      timing.endTimeMs - timing.startTimeMs
+    )
+    const relativeMs = clamp(
+      playheadMs - timing.startTimeMs,
+      0,
+      clipDurationMs
+    )
+
+    return relativeMs / 1000
+  }
+
+  useEffect(() => {
+    const video = videoRef.current
+
+    if (!video) {
+      return
+    }
+
+    video.muted = muted
+    video.volume = volume
+  }, [muted, volume, status])
+
+  useEffect(() => {
+    const video = videoRef.current
+
+    if (!video || status !== "ready") {
+      return
+    }
+
+    const desiredSeconds = resolvePlaybackSeconds()
+
+    if (isPlaying) {
+      // Correct real drift occasionally without fighting normal playback.
+      if (
+        video.readyState >= HTMLMediaElement.HAVE_METADATA &&
+        Math.abs(video.currentTime - desiredSeconds) > 0.25
+      ) {
+        try {
+          video.currentTime = desiredSeconds
+        } catch {
+          // Seeking before metadata is ready can throw; retry on metadata load.
+        }
+      }
+
+      if (video.paused) {
+        void video.play().catch(() => {
+          // Autoplay can be blocked (e.g. unmuted without a gesture). The
+          // playhead keeps running and the next tick retries.
+        })
+      }
+    } else {
+      if (!video.paused) {
+        video.pause()
+      }
+
+      if (Math.abs(video.currentTime - desiredSeconds) > 0.05) {
+        try {
+          video.currentTime = desiredSeconds
+        } catch {
+          // Ignore transient seek failures while metadata loads.
+        }
+      }
+    }
+  })
+
+  useEffect(() => {
+    const video = videoRef.current
+
+    return () => {
+      video?.pause()
+    }
+  }, [])
+
+  if (status === "loading") {
+    return <span className="size-full animate-pulse bg-slate-800" />
+  }
+
+  if (status === "error" || !url) {
+    return <MissingImage />
+  }
+
+  return (
+    <video
+      ref={videoRef}
+      src={url}
+      muted={muted}
+      playsInline
+      preload="auto"
+      disablePictureInPicture
+      onLoadedMetadata={() => {
+        const video = videoRef.current
+
+        if (!video) {
+          return
+        }
+
+        try {
+          video.currentTime = resolvePlaybackSeconds()
+        } catch {
+          // Ignore seek failures; the sync effect retries on the next tick.
+        }
+      }}
+      aria-label={`Video preview: ${asset.name}`}
+      className="pointer-events-none size-full rounded-sm object-cover select-none"
+    />
   )
 }
 
@@ -202,7 +346,7 @@ function CanvasElement({
   }
 
   function beginResize(event: React.PointerEvent<HTMLSpanElement>) {
-    if (element.type !== "image") {
+    if (element.type === "text") {
       return
     }
 
@@ -339,11 +483,20 @@ function CanvasElement({
     )
   }
 
+  const isVideo = element.type === "video"
+  const isMedia = element.type === "image" || isVideo
+
   return (
     <div
       role="button"
       tabIndex={-1}
-      aria-label={asset ? `Image element: ${asset.name}` : "Image element"}
+      aria-label={
+        asset
+          ? `${isVideo ? "Video" : "Image"} element: ${asset.name}`
+          : isVideo
+            ? "Video element"
+            : "Image element"
+      }
       aria-pressed={selected}
       onPointerDown={beginDrag}
       onPointerMove={moveDrag}
@@ -367,10 +520,24 @@ function CanvasElement({
         className="size-full overflow-hidden rounded-sm"
         style={{ opacity: evaluated.opacity }}
       >
-        {asset ? <CanvasImage asset={asset} /> : <MissingImage />}
+        {asset ? (
+          element.type === "video" ? (
+            <CanvasVideo
+              element={element}
+              asset={asset}
+              isPlaying={isPlaying}
+              playheadMs={playheadMs}
+              sceneDurationMs={sceneDurationMs}
+            />
+          ) : (
+            <CanvasImage asset={asset} />
+          )
+        ) : (
+          <MissingImage />
+        )}
       </div>
 
-      {selected && !isPlaying && !locked ? (
+      {selected && !isPlaying && !locked && isMedia ? (
         <span
           role="presentation"
           aria-hidden="true"
@@ -384,7 +551,7 @@ function CanvasElement({
 
       {selected && !isPlaying ? (
         <span className="absolute top-1 left-1 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-medium text-white">
-          Image
+          {isVideo ? "Video" : "Image"}
         </span>
       ) : null}
     </div>
@@ -480,7 +647,7 @@ export function SceneEditorCanvas({
               element={element}
               evaluated={evaluated}
               asset={
-                element.type === "image"
+                element.type === "image" || element.type === "video"
                   ? (assetsById.get(element.assetId) ?? null)
                   : null
               }
@@ -508,7 +675,7 @@ export function SceneEditorCanvas({
               This scene is empty
             </span>
             <span className="text-[11px] text-slate-400">
-              Add text or an image to start building the frame.
+              Add text, an image, or a video to start building the frame.
             </span>
           </div>
         ) : null}

@@ -9,6 +9,7 @@ import {
   SkipBack,
   Trash2,
   Type,
+  Video as VideoIcon,
 } from "lucide-react"
 import { cn } from "cn"
 
@@ -277,6 +278,7 @@ function TimelineTrackRow({
   }
 
   const isText = element.type === "text"
+  const isVideo = element.type === "video"
 
   return (
     <div
@@ -296,11 +298,15 @@ function TimelineTrackRow({
             "flex size-6 shrink-0 items-center justify-center rounded-md",
             isText
               ? "bg-indigo-50 text-indigo-600"
-              : "bg-emerald-50 text-emerald-600"
+              : isVideo
+                ? "bg-sky-50 text-sky-600"
+                : "bg-emerald-50 text-emerald-600"
           )}
         >
           {isText ? (
             <Type className="size-3.5" />
+          ) : isVideo ? (
+            <VideoIcon className="size-3.5" />
           ) : (
             <ImageIcon className="size-3.5" />
           )}
@@ -331,7 +337,9 @@ function TimelineTrackRow({
               "absolute inset-y-0.5 flex cursor-grab items-center rounded-md border px-2 text-[10px] font-medium select-none active:cursor-grabbing",
               isText
                 ? "border-indigo-300 bg-indigo-100/80 text-indigo-900"
-                : "border-emerald-300 bg-emerald-100/80 text-emerald-900",
+                : isVideo
+                  ? "border-sky-300 bg-sky-100/80 text-sky-900"
+                  : "border-emerald-300 bg-emerald-100/80 text-emerald-900",
               selected && "ring-2 ring-indigo-500/70"
             )}
             style={{
@@ -680,7 +688,7 @@ export function SceneTimeline({
           <div className="relative">
             {elements.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-                Add text or an image above to create timeline tracks.
+                Add text, an image, or a video above to create timeline tracks.
               </div>
             ) : (
               elements.map((element) => (

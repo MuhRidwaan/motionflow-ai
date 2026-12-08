@@ -46,7 +46,7 @@ export interface Asset {
   updatedAt: Date;
 }
 
-export type SceneElementType = "text" | "image";
+export type SceneElementType = "text" | "image" | "video";
 
 export interface SceneElementKeyframe {
   id: string;
@@ -107,4 +107,17 @@ export interface SceneImageElement extends SceneElementBase {
   assetId: string;
 }
 
-export type SceneElement = SceneTextElement | SceneImageElement;
+/**
+ * A video layer only references its media by asset ID. The file itself stays in
+ * OPFS and is exposed to the canvas through a temporary object URL.
+ */
+export interface SceneVideoElement extends SceneElementBase {
+  type: "video";
+  assetId: string;
+  /** Playback volume from 0 to 1. Missing values fall back to full volume. */
+  volume?: number;
+  /** New videos start muted so adding one never surprises the user with audio. */
+  muted?: boolean;
+}
+
+export type SceneElement = SceneTextElement | SceneImageElement | SceneVideoElement;

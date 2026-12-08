@@ -541,8 +541,11 @@ export function AssetList({
     [assets, selectedIds]
   )
 
-  const selectedImages = useMemo(
-    () => selectedAssets.filter((asset) => asset.type === "image"),
+  const selectedMedia = useMemo(
+    () =>
+      selectedAssets.filter(
+        (asset) => asset.type === "image" || asset.type === "video"
+      ),
     [selectedAssets]
   )
 
@@ -765,11 +768,11 @@ export function AssetList({
             <p className="text-xs font-medium text-indigo-900">
               {selectedAssets.length} selected
             </p>
-            {onAddToScene && selectedImages.length < selectedAssets.length ? (
+            {onAddToScene && selectedMedia.length < selectedAssets.length ? (
               <p className="mt-0.5 text-[11px] text-indigo-800/80">
-                Only images can be added to{" "}
-                {sceneName ? `"${sceneName}"` : "the scene"} yet (video/audio
-                not supported on canvas).
+                Only images and videos can be added to{" "}
+                {sceneName ? `"${sceneName}"` : "the scene"} (audio elements are
+                not supported on the canvas yet).
               </p>
             ) : null}
           </div>
@@ -787,8 +790,8 @@ export function AssetList({
               <Button
                 type="button"
                 size="sm"
-                disabled={addingToScene || selectedImages.length === 0}
-                onClick={() => void onAddToScene(selectedImages)}
+                disabled={addingToScene || selectedMedia.length === 0}
+                onClick={() => void onAddToScene(selectedMedia)}
               >
                 {addingToScene ? (
                   <LoaderCircle className="size-4 animate-spin" />
@@ -797,9 +800,9 @@ export function AssetList({
                 )}
                 {addingToScene
                   ? "Adding..."
-                  : selectedImages.length > 0
-                    ? `Add ${selectedImages.length} ${
-                        selectedImages.length === 1 ? "image" : "images"
+                  : selectedMedia.length > 0
+                    ? `Add ${selectedMedia.length} ${
+                        selectedMedia.length === 1 ? "file" : "files"
                       } to scene`
                     : "Add to scene"}
               </Button>

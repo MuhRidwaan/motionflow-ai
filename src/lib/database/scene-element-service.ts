@@ -13,7 +13,7 @@ import {
   sortKeyframes,
 } from "../animation"
 import { mediaFileExists } from "../media/opfs-storage"
-import { createImageElement, normalizeLayerStack } from "../scene-editor"
+import { createImageElement, createVideoElement, normalizeLayerStack } from "../scene-editor"
 import {
   MAX_CANVAS_SIZE,
   MAX_SCENE_DURATION,
@@ -27,6 +27,7 @@ import type {
   SceneElement,
   SceneElementKeyframe,
   SceneImageElement,
+  SceneVideoElement,
 } from "./types"
 
 const hexColorPattern = /^#[0-9a-f]{6}$/i
@@ -301,6 +302,32 @@ function normalizeElement(
 
   const asset = context.assetsById.get(element.assetId)
 
+  if (element.type === "video") {
+    if (
+      !asset ||
+      asset.type !== "video" ||
+      asset.projectId !== context.projectId
+    ) {
+      throw new Error(
+        "A video element references media that is not available in this project."
+      )
+    }
+
+    return {
+      ...base,
+      type: "video",
+      assetId: asset.id,
+      volume: normalizeRange(
+        element.volume ?? 1,
+        0,
+        1,
+        "Video volume"
+      ),
+      // Missing/legacy values are treated as muted, matching the factory.
+      muted: element.muted !== false,
+    }
+  }
+
   if (!asset || asset.type !== "image" || asset.projectId !== context.projectId) {
     throw new Error(
       "An image element references media that is not available in this project."
@@ -325,11 +352,7 @@ export async function getSceneElements(
   return normalizeLayerStack(elements)
 }
 
-/**
- * Confirms an image asset exists in Dexie for the given project and that its
- * backing file is still readable in OPFS.
- */
-export async function verifyImageAssetAvailable(
+async function verifyMediaAssetAvailable(
   projectId: string,
   assetId: string
 ): Promise<Asset> {
@@ -339,9 +362,9 @@ export async function verifyImageAssetAvailable(
     throw new Error("The selected media could not be found in this project.")
   }
 
-  if (asset.type !== "image") {
+  if (asset.type === "audio") {
     throw new Error(
-      "Only image files can be added to the scene canvas right now."
+      "Audio files cannot be added to the scene canvas yet. Use an image or video instead."
     )
   }
 
@@ -357,18 +380,53 @@ export async function verifyImageAssetAvailable(
 }
 
 /**
- * Appends selected project images directly into a saved scene so picking media
- * from the project Media Library works end-to-end without leaving orphans.
+ * Confirms an image asset exists in Dexie for the given project and that its
+ * backing file is still readable in OPFS.
  */
-export async function addImageAssetsToScene(
+export async function verifyImageAssetAvailable(
+  projectId: string,
+  assetId: string
+): Promise<Asset> {
+  const asset = await verifyMediaAssetAvailable(projectId, assetId)
+
+  if (asset.type !== "image") {
+    throw new Error("The selected media is not an image file.")
+  }
+
+  return asset
+}
+
+/**
+ * Confirms a video asset exists in Dexie for the given project and that its
+ * backing OPFS file is still readable before it becomes a canvas layer.
+ */
+export async function verifyVideoAssetAvailable(
+  projectId: string,
+  assetId: string
+): Promise<Asset> {
+  const asset = await verifyMediaAssetAvailable(projectId, assetId)
+
+  if (asset.type !== "video") {
+    throw new Error("The selected media is not a video file.")
+  }
+
+  return asset
+}
+
+/**
+ * Appends selected project media (images and videos) directly into a saved
+ * scene so picking files from the project Media Library works end-to-end
+ * without leaving orphaned metadata behind.
+ */
+export async function addMediaAssetsToScene(
   projectId: string,
   sceneId: string,
   assetIds: string[]
-): Promise<SceneImageElement[]> {
+): Promise<Array<SceneImageElement | SceneVideoElement>> {
   const uniqueAssetIds = Array.from(new Set(assetIds))
 
   if (uniqueAssetIds.length === 0) {
-    throw new Error("Select at least one image to add to the scene.")
+    throw new Error("Select at least one image or video to add to the scene.")
   }
 
   const [project, scene] = await Promise.all([
@@ -381,7 +439,9 @@ export async function addImageAssetsToScene(
   }
 
   const verifiedAssets = await Promise.all(
-    uniqueAssetIds.map((assetId) => verifyImageAssetAvailable(projectId, assetId))
+    uniqueAssetIds.map((assetId) =>
+      verifyMediaAssetAvailable(projectId, assetId)
+    )
   )
   const canvas = resolveSceneCanvasSize(scene, project.videoRatio)
 
@@ -415,14 +475,25 @@ export async function addImageAssetsToScene(
       const baseTime = Math.max(Date.now(), maxCreatedAt + 1)
 
       const newElements = verifiedAssets.map((asset, index) => {
-        const element = createImageElement({
-          projectId,
-          sceneId,
-          asset,
-          canvasWidth: canvas.width,
-          canvasHeight: canvas.height,
-          sceneDurationMs: resolveSceneDurationMs(currentScene.duration),
-        })
+        const sceneDurationMs = resolveSceneDurationMs(currentScene.duration)
+        const element =
+          asset.type === "video"
+            ? createVideoElement({
+                projectId,
+                sceneId,
+                asset,
+                canvasWidth: canvas.width,
+                canvasHeight: canvas.height,
+                sceneDurationMs,
+              })
+            : createImageElement({
+                projectId,
+                sceneId,
+                asset,
+                canvasWidth: canvas.width,
+                canvasHeight: canvas.height,
+                sceneDurationMs,
+              })
         const timestamp = new Date(baseTime + index)
 
         return {
@@ -520,8 +591,10 @@ export async function saveSceneEditor({
         new Set(
           elements
             .filter(
-              (element): element is SceneImageElement =>
-                element.type === "image"
+              (
+                element
+              ): element is SceneImageElement | SceneVideoElement =>
+                element.type === "image" || element.type === "video"
             )
             .map((element) => element.assetId)
         )

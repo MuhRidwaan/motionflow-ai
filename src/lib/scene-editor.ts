@@ -3,6 +3,7 @@ import type {
   SceneElement,
   SceneImageElement,
   SceneTextElement,
+  SceneVideoElement,
 } from "@/lib/database/types"
 
 export const MIN_ELEMENT_SIZE = 0.02
@@ -17,14 +18,24 @@ export const MAX_FONT_SIZE_RATIO = 0.5
 export const DEFAULT_TEXT_ELEMENT_DURATION_MS = 3000
 
 function resolveDefaultElementTiming(
-  elementType: "text" | "image",
-  sceneDurationMs: number
+  elementType: "text" | "image" | "video",
+  sceneDurationMs: number,
+  mediaDurationMs?: number
 ): { startTimeMs: number; endTimeMs: number } {
   const safeSceneDurationMs = Math.max(0, Math.round(sceneDurationMs))
   let endTimeMs = safeSceneDurationMs
 
   if (elementType === "text") {
     endTimeMs = Math.min(DEFAULT_TEXT_ELEMENT_DURATION_MS, safeSceneDurationMs)
+  } else if (
+    elementType === "video" &&
+    mediaDurationMs !== undefined &&
+    Number.isFinite(mediaDurationMs) &&
+    mediaDurationMs > 0
+  ) {
+    // A video may be longer or shorter than the scene. Never let the new clip
+    // grow past either the source duration or the scene duration.
+    endTimeMs = Math.min(Math.round(mediaDurationMs), safeSceneDurationMs)
   }
 
   // Never produce a negative or inverted window, even for tiny scenes.
@@ -39,8 +50,8 @@ interface MediaElementBox {
 }
 
 /**
- * Fits an image inside the canvas while keeping its aspect ratio so every
- * media layer starts with a predictable centered size.
+ * Fits a media asset inside the canvas while keeping its aspect ratio. Images
+ * and videos share this so both start with a predictable centered size.
  */
 function resolveMediaElementBox(
   asset: Asset,
@@ -170,6 +181,51 @@ export function createImageElement({
   }
 }
 
+interface CreateVideoElementInput {
+  projectId: string
+  sceneId: string
+  asset: Asset
+  canvasWidth: number
+  canvasHeight: number
+  sceneDurationMs: number
+}
+
+export function createVideoElement({
+  projectId,
+  sceneId,
+  asset,
+  canvasWidth,
+  canvasHeight,
+  sceneDurationMs,
+}: CreateVideoElementInput): SceneVideoElement {
+  const now = new Date()
+  const box = resolveMediaElementBox(asset, canvasWidth, canvasHeight)
+  const mediaDurationMs =
+    asset.duration !== null && asset.duration > 0
+      ? Math.round(asset.duration * 1000)
+      : undefined
+
+  return {
+    id: crypto.randomUUID(),
+    sceneId,
+    projectId,
+    type: "video",
+    assetId: asset.id,
+    ...box,
+    ...resolveDefaultElementTiming(
+      "video",
+      sceneDurationMs,
+      mediaDurationMs
+    ),
+    volume: 1,
+    muted: true,
+    visible: true,
+    locked: false,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
 export type LayerOrderDirection = "front" | "back" | "forward" | "backward"
 
 /** Layer visibility defaults to true so older elements stay visible. */
@@ -195,7 +251,10 @@ export function getSceneElementLabel(
     return text ? text.slice(0, 40) : "Text layer"
   }
 
-  return assetsById.get(element.assetId)?.name ?? "Image layer"
+  return (
+    assetsById.get(element.assetId)?.name ??
+    (element.type === "video" ? "Video layer" : "Image layer")
+  )
 }
 
 function resolveElementZIndex(element: SceneElement, fallback: number): number {
