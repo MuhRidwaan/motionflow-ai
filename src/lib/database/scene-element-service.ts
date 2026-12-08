@@ -421,6 +421,7 @@ export async function addImageAssetsToScene(
           asset,
           canvasWidth: canvas.width,
           canvasHeight: canvas.height,
+          sceneDurationMs: resolveSceneDurationMs(currentScene.duration),
         })
         const timestamp = new Date(baseTime + index)
 

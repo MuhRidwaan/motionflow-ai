@@ -9,6 +9,68 @@ export const MIN_ELEMENT_SIZE = 0.02
 export const MIN_FONT_SIZE_RATIO = 0.005
 export const MAX_FONT_SIZE_RATIO = 0.5
 
+/**
+ * Default appearance window for a newly added text layer. Images follow the
+ * whole scene instead, and both can still be retimed from the timeline or the
+ * properties panel. Scene duration and element duration stay separate concepts.
+ */
+export const DEFAULT_TEXT_ELEMENT_DURATION_MS = 3000
+
+function resolveDefaultElementTiming(
+  elementType: "text" | "image",
+  sceneDurationMs: number
+): { startTimeMs: number; endTimeMs: number } {
+  const safeSceneDurationMs = Math.max(0, Math.round(sceneDurationMs))
+  let endTimeMs = safeSceneDurationMs
+
+  if (elementType === "text") {
+    endTimeMs = Math.min(DEFAULT_TEXT_ELEMENT_DURATION_MS, safeSceneDurationMs)
+  }
+
+  // Never produce a negative or inverted window, even for tiny scenes.
+  return { startTimeMs: 0, endTimeMs: Math.max(0, endTimeMs) }
+}
+
+interface MediaElementBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Fits an image inside the canvas while keeping its aspect ratio so every
+ * media layer starts with a predictable centered size.
+ */
+function resolveMediaElementBox(
+  asset: Asset,
+  canvasWidth: number,
+  canvasHeight: number
+): MediaElementBox {
+  const assetAspect =
+    asset.width && asset.height && asset.width > 0 && asset.height > 0
+      ? asset.width / asset.height
+      : canvasWidth / canvasHeight
+
+  let width = 0.6
+  let height = (width * canvasWidth) / assetAspect / canvasHeight
+
+  if (height > 0.6) {
+    height = 0.6
+    width = (height * canvasHeight * assetAspect) / canvasWidth
+  }
+
+  width = clamp(width, 0.05, 0.9)
+  height = clamp(height, 0.05, 0.9)
+
+  return {
+    x: (1 - width) / 2,
+    y: (1 - height) / 2,
+    width,
+    height,
+  }
+}
+
 export const FONT_WEIGHT_OPTIONS = [
   { value: 400, label: "Regular" },
   { value: 600, label: "Semibold" },
@@ -39,12 +101,14 @@ interface CreateTextElementInput {
   projectId: string
   sceneId: string
   index: number
+  sceneDurationMs: number
 }
 
 export function createTextElement({
   projectId,
   sceneId,
   index,
+  sceneDurationMs,
 }: CreateTextElementInput): SceneTextElement {
   const now = new Date()
   const offset = (index % 4) * 0.06
@@ -63,6 +127,7 @@ export function createTextElement({
     fontSize: 0.07,
     fontWeight: 600,
     color: "#111827",
+    ...resolveDefaultElementTiming("text", sceneDurationMs),
     visible: true,
     locked: false,
     createdAt: now,
@@ -76,6 +141,7 @@ interface CreateImageElementInput {
   asset: Asset
   canvasWidth: number
   canvasHeight: number
+  sceneDurationMs: number
 }
 
 export function createImageElement({
@@ -84,23 +150,10 @@ export function createImageElement({
   asset,
   canvasWidth,
   canvasHeight,
+  sceneDurationMs,
 }: CreateImageElementInput): SceneImageElement {
   const now = new Date()
-  const assetAspect =
-    asset.width && asset.height && asset.width > 0 && asset.height > 0
-      ? asset.width / asset.height
-      : canvasWidth / canvasHeight
-
-  let width = 0.6
-  let height = (width * canvasWidth) / assetAspect / canvasHeight
-
-  if (height > 0.6) {
-    height = 0.6
-    width = (height * canvasHeight * assetAspect) / canvasWidth
-  }
-
-  width = clamp(width, 0.05, 0.9)
-  height = clamp(height, 0.05, 0.9)
+  const box = resolveMediaElementBox(asset, canvasWidth, canvasHeight)
 
   return {
     id: crypto.randomUUID(),
@@ -108,10 +161,8 @@ export function createImageElement({
     projectId,
     type: "image",
     assetId: asset.id,
-    x: (1 - width) / 2,
-    y: (1 - height) / 2,
-    width,
-    height,
+    ...box,
+    ...resolveDefaultElementTiming("image", sceneDurationMs),
     visible: true,
     locked: false,
     createdAt: now,

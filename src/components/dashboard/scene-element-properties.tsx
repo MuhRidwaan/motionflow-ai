@@ -68,7 +68,7 @@ function PropertiesSection({
   children: React.ReactNode
 }) {
   return (
-    <section className="space-y-3 border-b border-border/70 p-4 last:border-b-0">
+    <section className="space-y-2.5 border-b border-border/70 px-3.5 py-3 last:border-b-0">
       <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
         {title}
       </h3>
@@ -199,10 +199,10 @@ function NumberField({
               event.currentTarget.blur()
             }
           }}
-          className={cn("h-8 text-xs", suffix && "pr-8")}
+          className={cn("h-8 text-xs", suffix && "pr-7")}
         />
         {suffix ? (
-          <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-muted-foreground">
+          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-muted-foreground">
             {suffix}
           </span>
         ) : null}

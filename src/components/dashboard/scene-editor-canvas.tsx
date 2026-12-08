@@ -410,10 +410,7 @@ export function SceneEditorCanvas({
   const stageRef = useRef<HTMLDivElement>(null)
   const safeWidth = Math.max(1, Math.round(canvasWidth))
   const safeHeight = Math.max(1, Math.round(canvasHeight))
-  const stageWidth = `min(100%, ${Math.max(
-    4,
-    (56 * safeWidth) / safeHeight
-  ).toFixed(3)}vh)`
+  const stageWidth = `min(100cqw, calc(100cqh * ${safeWidth} / ${safeHeight}))`
 
   function focusCanvas() {
     stageRef.current?.focus({ preventScroll: true })
@@ -437,7 +434,10 @@ export function SceneEditorCanvas({
   }
 
   return (
-    <div className="flex justify-center">
+    <div
+      className="flex h-[44vh] min-h-[260px] max-h-[420px] w-full items-center justify-center xl:h-auto xl:min-h-0 xl:max-h-none xl:flex-1"
+      style={{ containerType: "size" }}
+    >
       <div
         ref={stageRef}
         data-canvas-stage
@@ -450,7 +450,7 @@ export function SceneEditorCanvas({
             onSelect(null)
           }
         }}
-        className="relative overflow-hidden rounded-xl border border-slate-300 shadow-inner outline-none focus-visible:ring-3 focus-visible:ring-indigo-500/25"
+        className="relative shrink-0 overflow-hidden rounded-xl border border-slate-300 shadow-inner outline-none focus-visible:ring-3 focus-visible:ring-indigo-500/25"
         style={{
           width: stageWidth,
           aspectRatio: `${safeWidth} / ${safeHeight}`,

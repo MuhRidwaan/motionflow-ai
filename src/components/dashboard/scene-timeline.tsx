@@ -289,7 +289,7 @@ function TimelineTrackRow({
       <button
         type="button"
         onClick={() => onSelect(element.id)}
-        className="flex w-40 shrink-0 items-center gap-2 border-r border-border/70 px-3 py-2.5 text-left transition-colors sm:w-48"
+        className="flex w-40 shrink-0 items-center gap-2 border-r border-border/70 px-3 py-2 text-left transition-colors sm:w-48"
       >
         <span
           className={cn(
@@ -319,7 +319,7 @@ function TimelineTrackRow({
       <div
         ref={laneRef}
         onPointerDown={() => onSelect(element.id)}
-        className="relative flex-1 py-2"
+        className="relative flex-1 py-1.5"
       >
         <div className="relative h-7">
           <div
@@ -521,7 +521,7 @@ export function SceneTimeline({
 
   return (
     <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 bg-muted/20 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 bg-muted/20 px-4 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"

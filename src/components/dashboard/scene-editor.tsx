@@ -79,18 +79,19 @@ function BackToScenes({ projectId }: { projectId: string }) {
 
 function EditorLoading({ projectId }: { projectId: string }) {
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <BackToScenes projectId={projectId} />
       <div className="space-y-2">
         <div className="h-7 w-56 animate-pulse rounded bg-muted" />
         <div className="h-3.5 w-72 max-w-full animate-pulse rounded bg-muted" />
       </div>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="space-y-3">
-          <div className="h-12 animate-pulse rounded-xl border border-border bg-muted/40" />
-          <div className="h-[420px] animate-pulse rounded-xl border border-border bg-muted/40" />
+      <div className="grid gap-3 md:grid-cols-2 xl:h-[clamp(360px,calc(100dvh-340px),620px)] xl:grid-cols-[228px_minmax(0,1fr)_296px] 2xl:grid-cols-[252px_minmax(0,1fr)_320px]">
+        <div className="order-2 h-[320px] animate-pulse rounded-xl border border-border bg-muted/40 xl:order-1 xl:h-full" />
+        <div className="order-1 flex flex-col gap-2.5 md:col-span-2 xl:order-2 xl:col-span-1 xl:h-full">
+          <div className="h-12 shrink-0 animate-pulse rounded-xl border border-border bg-muted/40" />
+          <div className="h-[320px] flex-1 animate-pulse rounded-xl border border-border bg-muted/40 xl:h-auto" />
         </div>
-        <div className="h-[420px] animate-pulse rounded-xl border border-border bg-muted/40" />
+        <div className="order-3 h-[320px] animate-pulse rounded-xl border border-border bg-muted/40 xl:h-full" />
       </div>
     </div>
   )
@@ -509,12 +510,11 @@ function SceneEditorWorkspace({
         projectId,
         sceneId: scene.id,
         index: elements.length,
+        sceneDurationMs,
       }),
       scale: 1,
       opacity: 1,
       rotation: 0,
-      startTimeMs: 0,
-      endTimeMs: sceneDurationMs,
       keyframes: [],
       visible: true,
       locked: false,
@@ -547,12 +547,11 @@ function SceneEditorWorkspace({
         asset: verifiedAsset,
         canvasWidth,
         canvasHeight,
+        sceneDurationMs,
       }),
       scale: 1,
       opacity: 1,
       rotation: 0,
-      startTimeMs: 0,
-      endTimeMs: sceneDurationMs,
       keyframes: [],
       visible: true,
       locked: false,
@@ -564,7 +563,6 @@ function SceneEditorWorkspace({
         ...previous.elements,
         {
           ...element,
-          endTimeMs: resolveSceneDurationMs(previous.durationSeconds),
           zIndex: previous.elements.length,
         },
       ],
@@ -686,10 +684,10 @@ function SceneEditorWorkspace({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <BackToScenes projectId={projectId} />
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground">
@@ -706,7 +704,7 @@ function SceneEditorWorkspace({
               {formatSceneDuration(durationSeconds)}
             </Badge>
           </div>
-          <p className="mt-1.5 text-sm text-muted-foreground">
+          <p className="mt-1 text-sm text-muted-foreground">
             {project.name} · Canvas editor. Changes are saved locally in your
             browser.
           </p>
@@ -776,18 +774,29 @@ function SceneEditorWorkspace({
         </div>
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 space-y-3">
-          <Card className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+      <div className="grid gap-3 md:grid-cols-2 xl:h-[clamp(360px,calc(100dvh-340px),620px)] xl:grid-cols-[228px_minmax(0,1fr)_296px] 2xl:grid-cols-[252px_minmax(0,1fr)_320px]">
+        <SceneLayersPanel
+          elements={elements}
+          assetsById={assetsById}
+          selectedId={activeSelectedId}
+          onSelect={setSelectedId}
+          onToggleVisibility={handleToggleVisibility}
+          onToggleLock={handleToggleLock}
+          onMoveLayer={handleMoveLayer}
+          className="order-2 max-h-[360px] xl:order-1 xl:h-full xl:max-h-none"
+        />
+
+        <div className="order-1 flex min-w-0 flex-col gap-2.5 md:col-span-2 xl:order-2 xl:col-span-1 xl:h-full xl:min-h-0">
+          <Card className="shrink-0 flex-row flex-wrap items-center justify-between gap-2 px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="lg"
                 onClick={handleAddText}
-                className="h-9 gap-1.5 px-3"
+                className="h-8 gap-1.5 px-3 text-xs"
               >
-                <Type className="size-4 text-indigo-600" />
+                <Type className="size-3.5 text-indigo-600" />
                 Add Text
               </Button>
               <Button
@@ -795,19 +804,19 @@ function SceneEditorWorkspace({
                 variant="outline"
                 size="lg"
                 onClick={() => setPickerOpen(true)}
-                className="h-9 gap-1.5 px-3"
+                className="h-8 gap-1.5 px-3 text-xs"
               >
-                <ImagePlus className="size-4 text-indigo-600" />
+                <ImagePlus className="size-3.5 text-indigo-600" />
                 Add Image
               </Button>
             </div>
-            <span className="px-1.5 text-xs text-muted-foreground">
+            <span className="px-1 text-xs text-muted-foreground">
               {elements.length}{" "}
               {elements.length === 1 ? "element" : "elements"}
             </span>
           </Card>
 
-          <Card className="bg-slate-100/70 p-3 sm:p-4">
+          <Card className="flex min-h-0 flex-1 flex-col bg-slate-100/70 p-2.5 sm:p-3">
             <SceneEditorCanvas
               canvasWidth={canvasWidth}
               canvasHeight={canvasHeight}
@@ -824,46 +833,36 @@ function SceneEditorWorkspace({
               onBeginGesture={beginPointerSession}
               onEndGesture={endPointerSession}
             />
-            <p className="mt-2.5 text-center text-[11px] text-muted-foreground">
+            <p className="mt-2 shrink-0 text-center text-[11px] text-muted-foreground">
               Click an element to select, drag to move, or press Space to
               play/pause.
             </p>
           </Card>
         </div>
 
-        <div className="space-y-4 xl:sticky xl:top-20 xl:self-start">
-          <SceneLayersPanel
-            elements={elements}
-            assetsById={assetsById}
-            selectedId={activeSelectedId}
-            onSelect={setSelectedId}
-            onToggleVisibility={handleToggleVisibility}
-            onToggleLock={handleToggleLock}
-            onMoveLayer={handleMoveLayer}
-          />
+        <Card className="order-3 flex max-h-[420px] min-h-0 flex-col overflow-hidden xl:h-full xl:max-h-none">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
+            <h2 className="text-sm font-semibold text-foreground">
+              {selectedElement
+                ? selectedElement.type === "text"
+                  ? "Text Properties"
+                  : "Image Properties"
+                : "Scene Settings"}
+            </h2>
+            {selectedElement ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSelectedId(null)}
+                className="h-7 px-2 text-xs text-muted-foreground"
+              >
+                Done
+              </Button>
+            ) : null}
+          </div>
 
-          <Card className="overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
-              <h2 className="text-sm font-semibold text-foreground">
-                {selectedElement
-                  ? selectedElement.type === "text"
-                    ? "Text Properties"
-                    : "Image Properties"
-                  : "Scene Settings"}
-              </h2>
-              {selectedElement ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelectedId(null)}
-                  className="h-7 px-2 text-xs text-muted-foreground"
-                >
-                  Done
-                </Button>
-              ) : null}
-            </div>
-
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {selectedElement ? (
               <SceneElementProperties
                 key={selectedElement.id}
@@ -881,7 +880,7 @@ function SceneEditorWorkspace({
               />
             ) : (
               <div>
-                <p className="border-b border-border/70 bg-muted/20 px-4 py-2.5 text-[11px] text-muted-foreground">
+                <p className="border-b border-border/70 bg-muted/20 px-3.5 py-2 text-[11px] text-muted-foreground">
                   Click an element on the canvas or timeline to edit it, or
                   adjust the scene below.
                 </p>
@@ -896,8 +895,8 @@ function SceneEditorWorkspace({
                 />
               </div>
             )}
-          </Card>
-        </div>
+          </div>
+        </Card>
       </div>
 
       <SceneTimeline

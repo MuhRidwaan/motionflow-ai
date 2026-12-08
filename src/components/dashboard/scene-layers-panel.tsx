@@ -33,6 +33,7 @@ interface SceneLayersPanelProps {
   onToggleVisibility: (id: string) => void
   onToggleLock: (id: string) => void
   onMoveLayer: (id: string, direction: LayerOrderDirection) => void
+  className?: string
 }
 
 const orderActions: Array<{
@@ -54,6 +55,7 @@ export function SceneLayersPanel({
   onToggleVisibility,
   onToggleLock,
   onMoveLayer,
+  className,
 }: SceneLayersPanelProps) {
   // The editor stores elements back-to-front, so the panel shows the front
   // layer at the top to match what the user sees on the canvas.
@@ -79,8 +81,8 @@ export function SceneLayersPanel({
   }
 
   return (
-    <Card className="overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+    <Card className={cn("flex min-h-0 flex-col overflow-hidden", className)}>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <Layers className="size-4 text-indigo-600" />
           <h2 className="text-sm font-semibold text-foreground">Layers</h2>
@@ -90,13 +92,13 @@ export function SceneLayersPanel({
         </span>
       </div>
 
-      <div className="flex items-center justify-between gap-1 border-b border-border/70 bg-muted/20 px-2 py-1.5">
-        <span className="px-1 text-[10px] text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border/70 bg-muted/20 px-2 py-1.5">
+        <span className="min-w-0 truncate px-1 text-[10px] text-muted-foreground">
           {hasSelection
             ? "Reorder selected layer"
             : "Select a layer to reorder"}
         </span>
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           {orderActions.map((action) => {
             const Icon = action.icon
             return (
@@ -122,7 +124,7 @@ export function SceneLayersPanel({
       </div>
 
       {elements.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-8 text-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-8 text-center">
           <span className="flex size-9 items-center justify-center rounded-xl bg-muted text-muted-foreground">
             <Layers className="size-4" />
           </span>
@@ -132,7 +134,7 @@ export function SceneLayersPanel({
           </p>
         </div>
       ) : (
-        <ul className="max-h-[320px] space-y-1 overflow-y-auto p-2">
+        <ul className="max-h-[280px] min-h-0 flex-1 space-y-1 overflow-y-auto p-2 xl:max-h-none">
           {orderedElements.map((element) => {
             const visible = isElementVisible(element)
             const locked = isElementLocked(element)
@@ -238,7 +240,7 @@ export function SceneLayersPanel({
         </ul>
       )}
 
-      <p className="border-t border-border/70 bg-muted/20 px-4 py-2 text-[10px] text-muted-foreground">
+      <p className="shrink-0 border-t border-border/70 bg-muted/20 px-3.5 py-2 text-[10px] text-muted-foreground">
         The top layer renders in front on the canvas.
       </p>
     </Card>
