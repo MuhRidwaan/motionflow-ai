@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { getAssets } from "@/lib/database/asset-service"
 import { getProject } from "@/lib/database/project-service"
 import { getSceneElements } from "@/lib/database/scene-element-service"
-import { getScene } from "@/lib/database/scene-service"
+import { getScene, getScenes } from "@/lib/database/scene-service"
 import type {
   Asset,
   Project,
@@ -20,6 +20,7 @@ interface SceneEditorState {
   status: SceneEditorStatus
   project: Project | null
   scene: Scene | null
+  scenes: Scene[]
   elements: SceneElement[]
   assets: Asset[]
   error: string | null
@@ -30,6 +31,7 @@ const initialState: SceneEditorState = {
   status: "loading",
   project: null,
   scene: null,
+  scenes: [],
   elements: [],
   assets: [],
   error: null,
@@ -88,9 +90,10 @@ export function useSceneEditor(projectId: string, sceneId: string) {
           return
         }
 
-        const [elements, assets] = await Promise.all([
+        const [elements, assets, scenes] = await Promise.all([
           getSceneElements(sceneId),
           getAssets(projectId),
+          getScenes(projectId),
         ])
 
         if (currentRequest !== requestId.current) {
@@ -101,6 +104,7 @@ export function useSceneEditor(projectId: string, sceneId: string) {
           status: "ready",
           project,
           scene,
+          scenes,
           elements,
           assets,
           error: null,
@@ -115,6 +119,7 @@ export function useSceneEditor(projectId: string, sceneId: string) {
           status: "error",
           project: previous.project,
           scene: previous.scene,
+          scenes: previous.scenes,
           elements: previous.elements,
           assets: previous.assets,
           error: getErrorMessage(

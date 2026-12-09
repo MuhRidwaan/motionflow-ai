@@ -46,7 +46,7 @@ export interface Asset {
   updatedAt: Date;
 }
 
-export type SceneElementType = "text" | "image" | "video";
+export type SceneElementType = "text" | "image" | "video" | "audio";
 
 export interface SceneElementKeyframe {
   id: string;
@@ -118,6 +118,33 @@ export interface SceneVideoElement extends SceneElementBase {
   volume?: number;
   /** New videos start muted so adding one never surprises the user with audio. */
   muted?: boolean;
+  /**
+   * Optional timeline quick control. When any visible media element is soloed
+   * the other media layers are muted during preview playback.
+   */
+  solo?: boolean;
 }
 
-export type SceneElement = SceneTextElement | SceneImageElement | SceneVideoElement;
+/**
+ * An audio layer has no canvas visual. It only references its media by asset ID
+ * and is played in sync with the shared editor playhead.
+ */
+export interface SceneAudioElement extends SceneElementBase {
+  type: "audio";
+  assetId: string;
+  /** Playback volume from 0 to 1. Missing values fall back to full volume. */
+  volume?: number;
+  /** Audio starts unmuted so adding one is audible right away. */
+  muted?: boolean;
+  /**
+   * Optional timeline quick control. When any visible media element is soloed
+   * the other media layers are muted during preview playback.
+   */
+  solo?: boolean;
+}
+
+export type SceneElement =
+  | SceneTextElement
+  | SceneImageElement
+  | SceneVideoElement
+  | SceneAudioElement;

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import gsap from "gsap"
 import {
   ArrowLeft,
@@ -29,6 +30,14 @@ import { SceneTimeline } from "@/components/dashboard/scene-timeline"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { useEditorHistory } from "@/hooks/use-editor-history"
 import { useSceneEditor } from "@/hooks/use-scene-editor"
 import {
@@ -37,6 +46,7 @@ import {
 } from "@/lib/animation"
 import {
   saveSceneEditor,
+  verifyAudioAssetAvailable,
   verifyImageAssetAvailable,
   verifyVideoAssetAvailable,
 } from "@/lib/database/scene-element-service"
@@ -57,6 +67,7 @@ import {
 } from "@/lib/scene-meta"
 import {
   clamp,
+  createAudioElement,
   createImageElement,
   createTextElement,
   createVideoElement,
@@ -170,6 +181,7 @@ interface SceneEditorWorkspaceProps {
   projectId: string
   project: Project
   scene: Scene
+  initialScenes: Scene[]
   initialElements: SceneElement[]
   assets: Asset[]
 }
@@ -178,9 +190,11 @@ function SceneEditorWorkspace({
   projectId,
   project,
   scene,
+  initialScenes,
   initialElements,
   assets,
 }: SceneEditorWorkspaceProps) {
+  const router = useRouter()
   const initialCanvas = resolveSceneCanvasSize(scene, project.videoRatio)
   const {
     store: historyStore,
@@ -219,6 +233,7 @@ function SceneEditorWorkspace({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<Date | null>(null)
+  const [pendingSceneId, setPendingSceneId] = useState<string | null>(null)
   const fieldSessionRef = useRef<number | null>(null)
   const pointerSessionRef = useRef<number | null>(null)
 
@@ -237,7 +252,9 @@ function SceneEditorWorkspace({
 
   const selectedAsset =
     selectedElement &&
-    (selectedElement.type === "image" || selectedElement.type === "video")
+    (selectedElement.type === "image" ||
+      selectedElement.type === "video" ||
+      selectedElement.type === "audio")
       ? (assetsById.get(selectedElement.assetId) ?? null)
       : null
 
@@ -618,9 +635,37 @@ function SceneEditorWorkspace({
       return
     }
 
-    throw new Error(
-      "Audio files cannot be added to the scene canvas yet. Use an image or video."
-    )
+    if (asset.type === "audio") {
+      await handleAddAudio(asset)
+    }
+  }
+
+  async function handleAddAudio(asset: Asset) {
+    const verifiedAsset = await verifyAudioAssetAvailable(projectId, asset.id)
+    const element: SceneElement = {
+      ...createAudioElement({
+        projectId,
+        sceneId: scene.id,
+        asset: verifiedAsset,
+        sceneDurationMs,
+      }),
+      keyframes: [],
+      visible: true,
+      locked: false,
+    }
+
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        {
+          ...element,
+          zIndex: previous.elements.length,
+        },
+      ],
+    }))
+    setSelectedId(element.id)
+    setPickerOpen(false)
   }
 
   function handleDeleteElement(id: string) {
@@ -679,16 +724,20 @@ function SceneEditorWorkspace({
     }))
   }
 
-  async function handleSave() {
-    if (saving || !dirty) {
-      return
+  async function handleSave(): Promise<boolean> {
+    if (saving) {
+      return false
+    }
+
+    if (!dirty) {
+      return true
     }
 
     if (!canvasValid) {
       setSaveError(
         `Canvas width and height must be whole numbers between ${MIN_CANVAS_SIZE} and ${MAX_CANVAS_SIZE} pixels.`
       )
-      return
+      return false
     }
 
     if (
@@ -697,7 +746,7 @@ function SceneEditorWorkspace({
       )
     ) {
       setSaveError("Text elements cannot be empty. Add text or delete them.")
-      return
+      return false
     }
 
     setSaving(true)
@@ -723,6 +772,7 @@ function SceneEditorWorkspace({
 
       markSaved(savedDocument)
       setSavedAt(new Date())
+      return true
     } catch (error) {
       setSaveError(
         getErrorMessage(
@@ -730,9 +780,57 @@ function SceneEditorWorkspace({
           "Unable to save this scene. Please try again."
         )
       )
+      return false
     } finally {
       setSaving(false)
     }
+  }
+
+  function navigateToScene(sceneId: string) {
+    setIsPlaying(false)
+    router.push(`/dashboard/projects/${projectId}/scenes/${sceneId}`)
+  }
+
+  function handleRequestSceneSwitch(sceneId: string) {
+    if (sceneId === scene.id) {
+      return
+    }
+
+    if (!dirty) {
+      navigateToScene(sceneId)
+      return
+    }
+
+    setIsPlaying(false)
+    setPendingSceneId(sceneId)
+  }
+
+  async function handleSaveAndSwitch() {
+    const targetSceneId = pendingSceneId
+
+    if (!targetSceneId) {
+      return
+    }
+
+    const saved = await handleSave()
+
+    if (!saved) {
+      return
+    }
+
+    setPendingSceneId(null)
+    navigateToScene(targetSceneId)
+  }
+
+  function handleDiscardAndSwitch() {
+    const targetSceneId = pendingSceneId
+
+    if (!targetSceneId) {
+      return
+    }
+
+    setPendingSceneId(null)
+    navigateToScene(targetSceneId)
   }
 
   return (
@@ -900,7 +998,9 @@ function SceneEditorWorkspace({
                   ? "Text Properties"
                   : selectedElement.type === "video"
                     ? "Video Properties"
-                    : "Image Properties"
+                    : selectedElement.type === "audio"
+                      ? "Audio Properties"
+                      : "Image Properties"
                 : "Scene Settings"}
             </h2>
             {selectedElement ? (
@@ -960,6 +1060,9 @@ function SceneEditorWorkspace({
         playheadMs={playheadMs}
         sceneDurationMs={sceneDurationMs}
         isPlaying={isPlaying}
+        scenes={initialScenes}
+        currentSceneId={scene.id}
+        isDirty={dirty}
         onTogglePlay={handleTogglePlay}
         onSeek={handleSeek}
         onSceneDurationChange={handleSceneDurationChange}
@@ -967,7 +1070,57 @@ function SceneEditorWorkspace({
         onChangeElement={handleElementChange}
         onBeginElementGesture={beginPointerSession}
         onEndElementGesture={endPointerSession}
+        onSwitchScene={handleRequestSceneSwitch}
       />
+
+      <Dialog
+        open={pendingSceneId !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingSceneId(null)
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Save changes before switching scenes?</DialogTitle>
+            <DialogDescription>
+              “{scene.name}” has unsaved changes. Save them before opening the
+              next scene, or discard them and continue. Media files already in
+              the local library are never removed.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPendingSceneId(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleDiscardAndSwitch}
+            >
+              Discard & switch
+            </Button>
+            <Button
+              type="button"
+              onClick={handleSaveAndSwitch}
+              disabled={saving}
+              className="gap-1.5"
+            >
+              {saving ? (
+                <LoaderCircle className="animate-spin" />
+              ) : (
+                <Save />
+              )}
+              Save & switch
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <SceneMediaPickerDialog
         open={pickerOpen}
@@ -1015,6 +1168,7 @@ export function SceneEditor({
       projectId={projectId}
       project={editor.project}
       scene={editor.scene}
+      initialScenes={editor.scenes}
       initialElements={editor.elements}
       assets={editor.assets}
     />

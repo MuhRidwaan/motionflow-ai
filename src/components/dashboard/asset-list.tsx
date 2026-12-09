@@ -480,7 +480,6 @@ interface AssetListProps {
   onPreview: (asset: Asset) => void
   onDelete: (asset: Asset) => void
   onDeleteSelected: (assets: Asset[]) => void
-  sceneName?: string
   addingToScene?: boolean
   onAddToScene?: (assets: Asset[]) => Promise<void> | void
 }
@@ -493,7 +492,6 @@ export function AssetList({
   onPreview,
   onDelete,
   onDeleteSelected,
-  sceneName,
   addingToScene = false,
   onAddToScene,
 }: AssetListProps) {
@@ -544,7 +542,10 @@ export function AssetList({
   const selectedMedia = useMemo(
     () =>
       selectedAssets.filter(
-        (asset) => asset.type === "image" || asset.type === "video"
+        (asset) =>
+          asset.type === "image" ||
+          asset.type === "video" ||
+          asset.type === "audio"
       ),
     [selectedAssets]
   )
@@ -768,13 +769,6 @@ export function AssetList({
             <p className="text-xs font-medium text-indigo-900">
               {selectedAssets.length} selected
             </p>
-            {onAddToScene && selectedMedia.length < selectedAssets.length ? (
-              <p className="mt-0.5 text-[11px] text-indigo-800/80">
-                Only images and videos can be added to{" "}
-                {sceneName ? `"${sceneName}"` : "the scene"} (audio elements are
-                not supported on the canvas yet).
-              </p>
-            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button

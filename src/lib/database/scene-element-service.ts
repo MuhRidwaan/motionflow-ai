@@ -13,7 +13,7 @@ import {
   sortKeyframes,
 } from "../animation"
 import { mediaFileExists } from "../media/opfs-storage"
-import { createImageElement, createVideoElement, normalizeLayerStack } from "../scene-editor"
+import { createAudioElement, createImageElement, createVideoElement, normalizeLayerStack } from "../scene-editor"
 import {
   MAX_CANVAS_SIZE,
   MAX_SCENE_DURATION,
@@ -24,6 +24,7 @@ import { db } from "./db"
 import type {
   Asset,
   Scene,
+  SceneAudioElement,
   SceneElement,
   SceneElementKeyframe,
   SceneImageElement,
@@ -325,6 +326,34 @@ function normalizeElement(
       ),
       // Missing/legacy values are treated as muted, matching the factory.
       muted: element.muted !== false,
+      solo: element.solo === true,
+    }
+  }
+
+  if (element.type === "audio") {
+    if (
+      !asset ||
+      asset.type !== "audio" ||
+      asset.projectId !== context.projectId
+    ) {
+      throw new Error(
+        "An audio element references media that is not available in this project."
+      )
+    }
+
+    return {
+      ...base,
+      type: "audio",
+      assetId: asset.id,
+      volume: normalizeRange(
+        element.volume ?? 1,
+        0,
+        1,
+        "Audio volume"
+      ),
+      // Missing/legacy values are treated as unmuted, matching the factory.
+      muted: element.muted === true,
+      solo: element.solo === true,
     }
   }
 
@@ -360,12 +389,6 @@ async function verifyMediaAssetAvailable(
 
   if (!asset || asset.projectId !== projectId) {
     throw new Error("The selected media could not be found in this project.")
-  }
-
-  if (asset.type === "audio") {
-    throw new Error(
-      "Audio files cannot be added to the scene canvas yet. Use an image or video instead."
-    )
   }
 
   const fileExists = await mediaFileExists(asset.storagePath)
@@ -414,19 +437,36 @@ export async function verifyVideoAssetAvailable(
 }
 
 /**
- * Appends selected project media (images and videos) directly into a saved
- * scene so picking files from the project Media Library works end-to-end
+ * Confirms an audio asset exists in Dexie for the given project and that its
+ * backing OPFS file is still readable before it becomes an audio layer.
+ */
+export async function verifyAudioAssetAvailable(
+  projectId: string,
+  assetId: string
+): Promise<Asset> {
+  const asset = await verifyMediaAssetAvailable(projectId, assetId)
+
+  if (asset.type !== "audio") {
+    throw new Error("The selected media is not an audio file.")
+  }
+
+  return asset
+}
+
+/**
+ * Appends selected project media (images, videos, and audio) directly into a
+ * saved scene so picking files from the project Media Library works end-to-end
  * without leaving orphaned metadata behind.
  */
 export async function addMediaAssetsToScene(
   projectId: string,
   sceneId: string,
   assetIds: string[]
-): Promise<Array<SceneImageElement | SceneVideoElement>> {
+): Promise<Array<SceneImageElement | SceneVideoElement | SceneAudioElement>> {
   const uniqueAssetIds = Array.from(new Set(assetIds))
 
   if (uniqueAssetIds.length === 0) {
-    throw new Error("Select at least one image or video to add to the scene.")
+    throw new Error("Select at least one media file to add to the scene.")
   }
 
   const [project, scene] = await Promise.all([
@@ -486,14 +526,21 @@ export async function addMediaAssetsToScene(
                 canvasHeight: canvas.height,
                 sceneDurationMs,
               })
-            : createImageElement({
-                projectId,
-                sceneId,
-                asset,
-                canvasWidth: canvas.width,
-                canvasHeight: canvas.height,
-                sceneDurationMs,
-              })
+            : asset.type === "audio"
+              ? createAudioElement({
+                  projectId,
+                  sceneId,
+                  asset,
+                  sceneDurationMs,
+                })
+              : createImageElement({
+                  projectId,
+                  sceneId,
+                  asset,
+                  canvasWidth: canvas.width,
+                  canvasHeight: canvas.height,
+                  sceneDurationMs,
+                })
         const timestamp = new Date(baseTime + index)
 
         return {
@@ -593,8 +640,13 @@ export async function saveSceneEditor({
             .filter(
               (
                 element
-              ): element is SceneImageElement | SceneVideoElement =>
-                element.type === "image" || element.type === "video"
+              ): element is
+                | SceneImageElement
+                | SceneVideoElement
+                | SceneAudioElement =>
+                element.type === "image" ||
+                element.type === "video" ||
+                element.type === "audio"
             )
             .map((element) => element.assetId)
         )

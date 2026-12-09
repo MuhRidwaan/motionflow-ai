@@ -5,6 +5,7 @@ import {
   Diamond,
   ImageOff,
   Lock,
+  Music2,
   Plus,
   Trash2,
   Volume2,
@@ -37,6 +38,7 @@ import {
 } from "@/lib/animation"
 import type {
   Asset,
+  SceneAudioElement,
   SceneElement,
   SceneImageElement,
   SceneTextElement,
@@ -317,7 +319,9 @@ function DeleteElementButton({
         ? "Delete text"
         : element.type === "video"
           ? "Delete video"
-          : "Delete image"}
+          : element.type === "audio"
+            ? "Delete audio"
+            : "Delete image"}
     </Button>
   )
 }
@@ -1011,6 +1015,163 @@ function VideoElementProperties({
   )
 }
 
+function AudioElementProperties({
+  element,
+  sceneDurationMs,
+  asset,
+  onChange,
+  onDelete,
+  onEditStart,
+  onEditEnd,
+}: {
+  element: SceneAudioElement
+  sceneDurationMs: number
+  asset: Asset | null
+  onChange: (element: SceneAudioElement) => void
+  onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
+}) {
+  const volume = clamp(element.volume ?? 1, 0, 1)
+  const muted = element.muted === true
+  const timing = resolveElementTiming(element, sceneDurationMs)
+  const clipDurationMs = timing.endTimeMs - timing.startTimeMs
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Audio">
+        {asset ? (
+          <div className="rounded-lg border border-border bg-muted/20 px-2.5 py-2">
+            <p className="flex items-center gap-1.5 truncate text-xs font-medium text-foreground">
+              <Music2 className="size-3.5 shrink-0 text-violet-600" />
+              {asset.name}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {formatFileSize(asset.size)} · Original duration{" "}
+              {formatMediaDuration(asset.duration)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Scene clip {formatTimelineSeconds(clipDurationMs)}
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-800">
+            <ImageOff className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              This audio is no longer in the project library. Delete the element
+              or add the audio again.
+            </span>
+          </div>
+        )}
+      </PropertiesSection>
+
+      <PropertiesSection title="Playback audio">
+        <Field label="Volume" htmlFor="audio-element-volume">
+          <div className="flex items-center gap-2">
+            <input
+              id="audio-element-volume"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(volume * 100)}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  volume: Number(event.target.value) / 100,
+                })
+              }
+              onFocus={onEditStart}
+              onBlur={onEditEnd}
+              className="h-1.5 flex-1 cursor-pointer accent-indigo-600"
+            />
+            <span className="w-9 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+              {Math.round(volume * 100)}%
+            </span>
+          </div>
+        </Field>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={muted}
+          onClick={() => onChange({ ...element, muted: !muted })}
+          className="h-8 w-full justify-start gap-1.5 text-xs"
+        >
+          {muted ? (
+            <VolumeX className="size-3.5 text-rose-600" />
+          ) : (
+            <Volume2 className="size-3.5 text-emerald-600" />
+          )}
+          {muted ? "Muted" : "Sound on"}
+        </Button>
+
+        <p className="text-[11px] text-muted-foreground">
+          Audio plays in sync with the timeline. Mute overrides the volume level.
+        </p>
+      </PropertiesSection>
+
+      <PropertiesSection title="Clip timing">
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="audio-element-start-time"
+            label="Start"
+            value={timing.startTimeMs / 1000}
+            min={0}
+            max={(timing.endTimeMs - MIN_CLIP_DURATION_MS) / 1000}
+            step={0.1}
+            decimals={2}
+            suffix="s"
+            onChange={(seconds) => {
+              const nextStartMs = clamp(
+                Math.round(seconds * 1000),
+                0,
+                Math.max(0, timing.endTimeMs - MIN_CLIP_DURATION_MS)
+              )
+              onChange({
+                ...element,
+                startTimeMs: nextStartMs,
+                endTimeMs: timing.endTimeMs,
+              })
+            }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+          <NumberField
+            id="audio-element-end-time"
+            label="End"
+            value={timing.endTimeMs / 1000}
+            min={(timing.startTimeMs + MIN_CLIP_DURATION_MS) / 1000}
+            max={sceneDurationMs / 1000}
+            step={0.1}
+            decimals={2}
+            suffix="s"
+            onChange={(seconds) => {
+              const nextEndMs = clamp(
+                Math.round(seconds * 1000),
+                timing.startTimeMs + MIN_CLIP_DURATION_MS,
+                sceneDurationMs
+              )
+              onChange({
+                ...element,
+                startTimeMs: timing.startTimeMs,
+                endTimeMs: nextEndMs,
+              })
+            }}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Actions">
+        <DeleteElementButton element={element} onDelete={onDelete} />
+      </PropertiesSection>
+    </div>
+  )
+}
+
 export function SceneElementProperties({
   element,
   canvasWidth,
@@ -1074,6 +1235,16 @@ export function SceneElementProperties({
           sceneDurationMs={sceneDurationMs}
           asset={asset}
           onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+      ) : element.type === "audio" ? (
+        <AudioElementProperties
+          element={element}
+          sceneDurationMs={sceneDurationMs}
+          asset={asset}
           onChange={onChange}
           onDelete={onDelete}
           onEditStart={onEditStart}

@@ -10,12 +10,14 @@ import {
   MIN_CLIP_DURATION_MS,
   MIN_POSITION_FRACTION,
   evaluateElementAtTime,
+  isElementVisibleAtTime,
   resolveElementTiming,
   updateElementTransformAtTime,
   type EvaluatedElementState,
 } from "@/lib/animation"
 import type {
   Asset,
+  SceneAudioElement,
   SceneElement,
   SceneVideoElement,
 } from "@/lib/database/types"
@@ -24,8 +26,10 @@ import {
   MIN_ELEMENT_SIZE,
   MIN_FONT_SIZE_RATIO,
   clamp,
+  hasSoloedMedia,
   isElementLocked,
   isElementVisible,
+  isMediaElementMuted,
 } from "@/lib/scene-editor"
 
 interface SceneEditorCanvasProps {
@@ -110,6 +114,7 @@ interface CanvasVideoProps {
   isPlaying: boolean
   playheadMs: number
   sceneDurationMs: number
+  soloActive: boolean
 }
 
 /**
@@ -124,12 +129,13 @@ function CanvasVideo({
   isPlaying,
   playheadMs,
   sceneDurationMs,
+  soloActive,
 }: CanvasVideoProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const { status, url } = useAssetPreviewUrl(asset)
   const timing = resolveElementTiming(element, sceneDurationMs)
   const volume = clamp(element.volume ?? 1, 0, 1)
-  const muted = element.muted !== false
+  const muted = isMediaElementMuted(element, soloActive)
 
   function resolvePlaybackSeconds(): number {
     const clipDurationMs = Math.max(
@@ -242,6 +248,146 @@ function CanvasVideo({
   )
 }
 
+interface SceneAudioPlaybackProps {
+  element: SceneAudioElement
+  asset: Asset
+  isPlaying: boolean
+  playheadMs: number
+  sceneDurationMs: number
+  soloActive: boolean
+}
+
+/**
+ * Hidden audio renderer driven by the same GSAP playhead as the canvas. The
+ * element only cues playback inside its clip window; seeking, scrubbing, and
+ * pausing the editor keeps the audio position aligned without a second clock.
+ */
+function SceneAudioPlayback({
+  element,
+  asset,
+  isPlaying,
+  playheadMs,
+  sceneDurationMs,
+  soloActive,
+}: SceneAudioPlaybackProps) {
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const { status, url } = useAssetPreviewUrl(asset)
+  const timing = resolveElementTiming(element, sceneDurationMs)
+  const volume = clamp(element.volume ?? 1, 0, 1)
+  const muted = isMediaElementMuted(element, soloActive)
+  const active =
+    isElementVisible(element) &&
+    isElementVisibleAtTime(
+      timing.startTimeMs,
+      timing.endTimeMs,
+      playheadMs,
+      sceneDurationMs
+    )
+
+  function resolvePlaybackSeconds(): number {
+    const clipDurationMs = Math.max(
+      MIN_CLIP_DURATION_MS,
+      timing.endTimeMs - timing.startTimeMs
+    )
+    const relativeMs = clamp(
+      playheadMs - timing.startTimeMs,
+      0,
+      clipDurationMs
+    )
+
+    return relativeMs / 1000
+  }
+
+  useEffect(() => {
+    const audio = audioRef.current
+
+    if (!audio) {
+      return
+    }
+
+    audio.muted = muted
+    audio.volume = volume
+  }, [muted, volume, status])
+
+  useEffect(() => {
+    const audio = audioRef.current
+
+    if (!audio || status !== "ready") {
+      return
+    }
+
+    const desiredSeconds = resolvePlaybackSeconds()
+
+    if (isPlaying && active) {
+      if (
+        audio.readyState >= HTMLMediaElement.HAVE_METADATA &&
+        Math.abs(audio.currentTime - desiredSeconds) > 0.25
+      ) {
+        try {
+          audio.currentTime = desiredSeconds
+        } catch {
+          // Seeking before metadata is ready can throw; retry on metadata load.
+        }
+      }
+
+      if (audio.paused) {
+        void audio.play().catch(() => {
+          // Autoplay can be blocked until the user interacts with the page.
+          // The playhead keeps running and the next tick retries.
+        })
+      }
+    } else {
+      if (!audio.paused) {
+        audio.pause()
+      }
+
+      if (Math.abs(audio.currentTime - desiredSeconds) > 0.05) {
+        try {
+          audio.currentTime = desiredSeconds
+        } catch {
+          // Ignore transient seek failures while metadata loads.
+        }
+      }
+    }
+  })
+
+  useEffect(() => {
+    const audio = audioRef.current
+
+    return () => {
+      audio?.pause()
+    }
+  }, [])
+
+  if (status !== "ready" || !url) {
+    return null
+  }
+
+  return (
+    <audio
+      ref={audioRef}
+      src={url}
+      muted={muted}
+      preload="auto"
+      aria-hidden="true"
+      onLoadedMetadata={() => {
+        const audio = audioRef.current
+
+        if (!audio) {
+          return
+        }
+
+        try {
+          audio.currentTime = resolvePlaybackSeconds()
+        } catch {
+          // Ignore seek failures; the sync effect retries on the next tick.
+        }
+      }}
+      className="hidden"
+    />
+  )
+}
+
 interface CanvasElementProps {
   element: SceneElement
   evaluated: EvaluatedElementState
@@ -252,6 +398,7 @@ interface CanvasElementProps {
   sceneDurationMs: number
   canvasWidth: number
   canvasHeight: number
+  soloActive: boolean
   onSelect: (id: string) => void
   onChange: (element: SceneElement) => void
   onFocusCanvas: () => void
@@ -269,6 +416,7 @@ function CanvasElement({
   sceneDurationMs,
   canvasWidth,
   canvasHeight,
+  soloActive,
   onSelect,
   onChange,
   onFocusCanvas,
@@ -528,6 +676,7 @@ function CanvasElement({
               isPlaying={isPlaying}
               playheadMs={playheadMs}
               sceneDurationMs={sceneDurationMs}
+              soloActive={soloActive}
             />
           ) : (
             <CanvasImage asset={asset} />
@@ -578,6 +727,7 @@ export function SceneEditorCanvas({
   const safeWidth = Math.max(1, Math.round(canvasWidth))
   const safeHeight = Math.max(1, Math.round(canvasHeight))
   const stageWidth = `min(100cqw, calc(100cqh * ${safeWidth} / ${safeHeight}))`
+  const soloActive = hasSoloedMedia(elements)
 
   function focusCanvas() {
     stageRef.current?.focus({ preventScroll: true })
@@ -627,7 +777,7 @@ export function SceneEditorCanvas({
         }}
       >
         {elements.map((element) => {
-          if (!isElementVisible(element)) {
+          if (!isElementVisible(element) || element.type === "audio") {
             return null
           }
 
@@ -657,6 +807,7 @@ export function SceneEditorCanvas({
               sceneDurationMs={sceneDurationMs}
               canvasWidth={safeWidth}
               canvasHeight={safeHeight}
+              soloActive={soloActive}
               onSelect={(id) => {
                 onSelect(id)
                 focusCanvas()
@@ -675,11 +826,35 @@ export function SceneEditorCanvas({
               This scene is empty
             </span>
             <span className="text-[11px] text-slate-400">
-              Add text, an image, or a video to start building the frame.
+              Add text, an image, a video, or audio to start building the frame.
             </span>
           </div>
         ) : null}
       </div>
+
+      {elements.map((element) => {
+        if (element.type !== "audio") {
+          return null
+        }
+
+        const asset = assetsById.get(element.assetId)
+
+        if (!asset) {
+          return null
+        }
+
+        return (
+          <SceneAudioPlayback
+            key={element.id}
+            element={element}
+            asset={asset}
+            isPlaying={isPlaying}
+            playheadMs={playheadMs}
+            sceneDurationMs={sceneDurationMs}
+            soloActive={soloActive}
+          />
+        )
+      })}
     </div>
   )
 }

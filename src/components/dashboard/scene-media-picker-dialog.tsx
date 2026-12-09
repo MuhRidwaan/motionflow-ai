@@ -6,8 +6,8 @@ import {
   Image as ImageIcon,
   ImageOff,
   Images,
-  Info,
   LoaderCircle,
+  Music2,
   TriangleAlert,
   Upload,
   Video as VideoIcon,
@@ -25,7 +25,7 @@ import {
 import { useAssetPreviewUrl } from "@/hooks/use-asset-preview-url"
 import type { Asset } from "@/lib/database/types"
 import { getErrorMessage } from "@/lib/errors"
-import { imageVideoAcceptAttribute } from "@/lib/media/media-config"
+import { mediaAcceptAttribute } from "@/lib/media/media-config"
 import {
   formatDimensions,
   formatFileSize,
@@ -45,6 +45,17 @@ function PickerThumbnail({ asset }: { asset: Asset }) {
     return (
       <span className="flex size-full items-center justify-center bg-slate-100 text-slate-400">
         <ImageOff className="size-5" />
+      </span>
+    )
+  }
+
+  if (asset.type === "audio") {
+    return (
+      <span className="flex size-full flex-col items-center justify-center gap-1 bg-violet-50 text-violet-600">
+        <Music2 className="size-5" />
+        <span className="text-[9px] font-medium tracking-wide uppercase">
+          Audio
+        </span>
       </span>
     )
   }
@@ -105,14 +116,18 @@ export function SceneMediaPickerDialog({
   const [pickerError, setPickerError] = useState<string | null>(null)
 
   const media = assets
-    .filter((asset) => asset.type === "image" || asset.type === "video")
+    .filter(
+      (asset) =>
+        asset.type === "image" ||
+        asset.type === "video" ||
+        asset.type === "audio"
+    )
     .sort(
       (first, second) =>
         second.createdAt.getTime() - first.createdAt.getTime() ||
         first.name.localeCompare(second.name)
     )
 
-  const hasAudioAssets = assets.some((asset) => asset.type === "audio")
   const busy = uploading || selectingId !== null
   const mediaLibraryHref = `/dashboard/projects/${projectId}/media?sceneId=${encodeURIComponent(sceneId)}`
 
@@ -162,13 +177,7 @@ export function SceneMediaPickerDialog({
     setPickerError(null)
 
     try {
-      const validated = await validateMediaFile(file)
-
-      if (validated.type === "audio") {
-        throw new Error(
-          "Audio files cannot be added to the scene canvas yet. Upload an image or video instead."
-        )
-      }
+      await validateMediaFile(file)
 
       const uploadedAsset = await uploadMediaFile({ projectId, file })
       onUploaded?.(uploadedAsset)
@@ -192,18 +201,18 @@ export function SceneMediaPickerDialog({
         <DialogHeader>
           <DialogTitle>Add media to scene</DialogTitle>
           <DialogDescription>
-            Choose an image or video from this project or upload a new one.
-            Files stay in your local browser storage.
+            Choose an image, video, or audio file from this project or upload a
+            new one. Files stay in your local browser storage.
           </DialogDescription>
         </DialogHeader>
 
         <input
           ref={fileInputRef}
           type="file"
-          accept={imageVideoAcceptAttribute}
+          accept={mediaAcceptAttribute}
           onChange={(event) => void handleFileSelected(event)}
           disabled={busy}
-          aria-label="Upload image or video for scene"
+          aria-label="Upload media for scene"
           className="sr-only"
         />
 
@@ -225,11 +234,11 @@ export function SceneMediaPickerDialog({
               </span>
               <div className="space-y-1">
                 <p className="text-sm font-semibold text-foreground">
-                  No images or videos in this project
+                  No media in this project
                 </p>
                 <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-                  Upload an image or video now to place it on the canvas, or
-                  pick from the project media library.
+                  Upload an image, video, or audio file now to add it to the
+                  scene, or pick from the project media library.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -264,7 +273,7 @@ export function SceneMediaPickerDialog({
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">
-                  Click an image or video to add it to the canvas.
+                  Click a media file to add it to the scene.
                 </span>
                 <div className="flex items-center gap-2">
                   <Button
@@ -321,9 +330,9 @@ export function SceneMediaPickerDialog({
                           {asset.name}
                         </span>
                         <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
-                          {asset.type === "video"
-                            ? `${formatMediaDuration(asset.duration)} · ${formatFileSize(asset.size)}`
-                            : `${formatDimensions(asset.width, asset.height)} · ${formatFileSize(asset.size)}`}
+                          {asset.type === "image"
+                            ? `${formatDimensions(asset.width, asset.height)} · ${formatFileSize(asset.size)}`
+                            : `${formatMediaDuration(asset.duration)} · ${formatFileSize(asset.size)}`}
                         </span>
                       </span>
                     </button>
@@ -332,16 +341,6 @@ export function SceneMediaPickerDialog({
               </div>
             </>
           )}
-
-          {hasAudioAssets ? (
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
-              <Info className="mt-0.5 size-3.5 shrink-0 text-indigo-600" />
-              <span>
-                Audio files are not shown here. Audio elements are planned for a
-                later stage.
-              </span>
-            </div>
-          ) : null}
         </div>
       </DialogContent>
     </Dialog>

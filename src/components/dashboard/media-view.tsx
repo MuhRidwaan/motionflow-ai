@@ -138,13 +138,16 @@ export function MediaView({ projectId }: MediaViewProps) {
     }
 
     const mediaIds = selected
-      .filter((asset) => asset.type === "image" || asset.type === "video")
+      .filter(
+        (asset) =>
+          asset.type === "image" ||
+          asset.type === "video" ||
+          asset.type === "audio"
+      )
       .map((asset) => asset.id)
 
     if (mediaIds.length === 0) {
-      setActionError(
-        "Only images and videos can be added to the scene canvas right now. Audio elements will be supported in a later stage."
-      )
+      setActionError("Select at least one media file to add to the scene.")
       return
     }
 
@@ -159,7 +162,7 @@ export function MediaView({ projectId }: MediaViewProps) {
       setActionError(
         getErrorMessage(
           addError,
-          "Unable to add the selected images to this scene. Please try again."
+          "Unable to add the selected media to this scene. Please try again."
         )
       )
       addingToSceneRef.current = false
@@ -276,11 +279,11 @@ export function MediaView({ projectId }: MediaViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-indigo-950">
-                  Selecting images for scene: {targetScene.name}
+                  Selecting media for scene: {targetScene.name}
                 </p>
                 <p className="mt-0.5 text-[11px] text-indigo-800/80">
-                  Check one or more images below and click Add to scene, or
-                  upload a new image first.
+                  Check one or more files below and click Add to scene, or upload
+                  a new file first.
                 </p>
               </div>
               <Link
@@ -351,7 +354,6 @@ export function MediaView({ projectId }: MediaViewProps) {
             onPreview={handlePreview}
             onDelete={handleDeleteRequest}
             onDeleteSelected={handleDeleteSelected}
-            sceneName={targetScene?.name}
             addingToScene={addingToScene}
             onAddToScene={targetScene ? handleAddToScene : undefined}
           />

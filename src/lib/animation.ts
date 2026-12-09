@@ -349,7 +349,8 @@ export function moveKeyframeInElement(
   element: SceneElement,
   keyframeId: string,
   nextTimeMs: number,
-  sceneDurationMs: number
+  sceneDurationMs: number,
+  snapEnabled = true
 ): SceneElement {
   const existingKeyframes = sortKeyframes(element.keyframes)
   const target = existingKeyframes.find((item) => item.id === keyframeId)
@@ -358,7 +359,13 @@ export function moveKeyframeInElement(
     return element
   }
 
-  let candidateTimeMs = normalizeTimeMs(nextTimeMs, sceneDurationMs)
+  let candidateTimeMs = snapEnabled
+    ? normalizeTimeMs(nextTimeMs, sceneDurationMs)
+    : clamp(
+        Math.round(nextTimeMs),
+        0,
+        Math.max(0, Math.round(sceneDurationMs))
+      )
   const occupied = new Set(
     existingKeyframes
       .filter((item) => item.id !== keyframeId)

@@ -1,5 +1,6 @@
 import type {
   Asset,
+  SceneAudioElement,
   SceneElement,
   SceneImageElement,
   SceneTextElement,
@@ -18,7 +19,7 @@ export const MAX_FONT_SIZE_RATIO = 0.5
 export const DEFAULT_TEXT_ELEMENT_DURATION_MS = 3000
 
 function resolveDefaultElementTiming(
-  elementType: "text" | "image" | "video",
+  elementType: "text" | "image" | "video" | "audio",
   sceneDurationMs: number,
   mediaDurationMs?: number
 ): { startTimeMs: number; endTimeMs: number } {
@@ -28,12 +29,12 @@ function resolveDefaultElementTiming(
   if (elementType === "text") {
     endTimeMs = Math.min(DEFAULT_TEXT_ELEMENT_DURATION_MS, safeSceneDurationMs)
   } else if (
-    elementType === "video" &&
+    (elementType === "video" || elementType === "audio") &&
     mediaDurationMs !== undefined &&
     Number.isFinite(mediaDurationMs) &&
     mediaDurationMs > 0
   ) {
-    // A video may be longer or shorter than the scene. Never let the new clip
+    // Media may be longer or shorter than the scene. Never let the new clip
     // grow past either the source duration or the scene duration.
     endTimeMs = Math.min(Math.round(mediaDurationMs), safeSceneDurationMs)
   }
@@ -219,6 +220,49 @@ export function createVideoElement({
     ),
     volume: 1,
     muted: true,
+    solo: false,
+    visible: true,
+    locked: false,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+interface CreateAudioElementInput {
+  projectId: string
+  sceneId: string
+  asset: Asset
+  sceneDurationMs: number
+}
+
+export function createAudioElement({
+  projectId,
+  sceneId,
+  asset,
+  sceneDurationMs,
+}: CreateAudioElementInput): SceneAudioElement {
+  const now = new Date()
+  const mediaDurationMs =
+    asset.duration !== null && asset.duration > 0
+      ? Math.round(asset.duration * 1000)
+      : undefined
+
+  return {
+    id: crypto.randomUUID(),
+    sceneId,
+    projectId,
+    type: "audio",
+    assetId: asset.id,
+    // Audio has no visual, so its box stays at the full frame. It is never
+    // rendered on the canvas but still needs valid geometry to be persisted.
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 1,
+    ...resolveDefaultElementTiming("audio", sceneDurationMs, mediaDurationMs),
+    volume: 1,
+    muted: false,
+    solo: false,
     visible: true,
     locked: false,
     createdAt: now,
@@ -238,6 +282,39 @@ export function isElementLocked(element: SceneElement): boolean {
   return element.locked === true
 }
 
+/** Solo only applies to media layers that can make sound. */
+export function isElementSolo(element: SceneElement): boolean {
+  return (
+    (element.type === "video" || element.type === "audio") &&
+    element.solo === true
+  )
+}
+
+/**
+ * True when at least one visible media layer is soloed. Any soloed media layer
+ * silences the other video/audio layers during preview playback.
+ */
+export function hasSoloedMedia(elements: readonly SceneElement[]): boolean {
+  return elements.some(
+    (element) => isElementVisible(element) && isElementSolo(element)
+  )
+}
+
+/**
+ * Resolves the effective mute state for preview playback. The element's own
+ * mute always wins; otherwise, when another media layer is soloed, this layer
+ * is muted unless it is one of the soloed layers.
+ */
+export function isMediaElementMuted(
+  element: SceneVideoElement | SceneAudioElement,
+  soloActive: boolean
+): boolean {
+  const baseMuted =
+    element.type === "video" ? element.muted !== false : element.muted === true
+
+  return baseMuted || (soloActive && !isElementSolo(element))
+}
+
 /**
  * Human friendly layer label. Text layers use their content and image layers
  * use the linked asset name, with safe fallbacks when data is missing.
@@ -253,7 +330,11 @@ export function getSceneElementLabel(
 
   return (
     assetsById.get(element.assetId)?.name ??
-    (element.type === "video" ? "Video layer" : "Image layer")
+    (element.type === "video"
+      ? "Video layer"
+      : element.type === "audio"
+        ? "Audio layer"
+        : "Image layer")
   )
 }
 

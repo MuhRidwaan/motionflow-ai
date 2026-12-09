@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Layers,
   Lock,
+  Music2,
   Unlock,
   Type,
   Video as VideoIcon,
@@ -131,7 +132,7 @@ export function SceneLayersPanel({
           </span>
           <p className="text-xs font-medium text-foreground">No layers yet</p>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Add text, an image, or a video to start building this scene.
+            Add text, an image, a video, or audio to start building this scene.
           </p>
         </div>
       ) : (
@@ -166,7 +167,9 @@ export function SceneLayersPanel({
                           ? "bg-indigo-50 text-indigo-600"
                           : element.type === "video"
                             ? "bg-sky-50 text-sky-600"
-                            : "bg-emerald-50 text-emerald-600",
+                            : element.type === "audio"
+                              ? "bg-violet-50 text-violet-600"
+                              : "bg-emerald-50 text-emerald-600",
                         !visible && "opacity-50"
                       )}
                     >
@@ -174,6 +177,8 @@ export function SceneLayersPanel({
                         <Type className="size-3.5" />
                       ) : element.type === "video" ? (
                         <VideoIcon className="size-3.5" />
+                      ) : element.type === "audio" ? (
+                        <Music2 className="size-3.5" />
                       ) : (
                         <ImageIcon className="size-3.5" />
                       )}
@@ -194,7 +199,9 @@ export function SceneLayersPanel({
                           ? "Text"
                           : element.type === "video"
                             ? "Video"
-                            : "Image"}
+                            : element.type === "audio"
+                              ? "Audio"
+                              : "Image"}
                         {!visible ? " · Hidden" : ""}
                         {locked ? " · Locked" : ""}
                       </span>

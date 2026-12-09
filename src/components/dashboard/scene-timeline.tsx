@@ -2,14 +2,27 @@
 
 import { useMemo, useRef, useState } from "react"
 import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Headphones,
   Image as ImageIcon,
+  Lock,
+  Magnet,
+  Minus,
+  Music2,
   Pause,
   Play,
   Plus,
   SkipBack,
   Trash2,
   Type,
+  Unlock,
   Video as VideoIcon,
+  Volume2,
+  VolumeX,
 } from "lucide-react"
 import { cn } from "cn"
 
@@ -28,8 +41,15 @@ import {
   sortKeyframes,
   upsertKeyframeAtTime,
 } from "@/lib/animation"
-import type { Asset, SceneElement } from "@/lib/database/types"
-import { clamp, getSceneElementLabel } from "@/lib/scene-editor"
+import type { Asset, Scene, SceneElement } from "@/lib/database/types"
+import {
+  clamp,
+  getSceneElementLabel,
+  hasSoloedMedia,
+  isElementLocked,
+  isElementSolo,
+  isElementVisible,
+} from "@/lib/scene-editor"
 import { MAX_SCENE_DURATION } from "@/lib/scene-meta"
 
 interface SceneTimelineProps {
@@ -39,6 +59,9 @@ interface SceneTimelineProps {
   playheadMs: number
   sceneDurationMs: number
   isPlaying: boolean
+  scenes: Scene[]
+  currentSceneId: string
+  isDirty: boolean
   onTogglePlay: () => void
   onSeek: (timeMs: number) => void
   onSceneDurationChange: (seconds: number) => void
@@ -46,25 +69,139 @@ interface SceneTimelineProps {
   onChangeElement: (element: SceneElement) => void
   onBeginElementGesture: () => void
   onEndElementGesture: () => void
+  onSwitchScene: (sceneId: string) => void
 }
 
-const RULER_STEPS_MS = [
-  500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000,
+type TimelineCategory = "video" | "image" | "text" | "audio"
+
+interface CategoryMeta {
+  key: TimelineCategory
+  label: string
+  icon: typeof Type
+  iconClass: string
+  clipClass: string
+}
+
+const CATEGORIES: CategoryMeta[] = [
+  {
+    key: "video",
+    label: "Videos",
+    icon: VideoIcon,
+    iconClass: "bg-sky-50 text-sky-600",
+    clipClass: "border-sky-300 bg-sky-100/80 text-sky-900",
+  },
+  {
+    key: "image",
+    label: "Images",
+    icon: ImageIcon,
+    iconClass: "bg-emerald-50 text-emerald-600",
+    clipClass: "border-emerald-300 bg-emerald-100/80 text-emerald-900",
+  },
+  {
+    key: "text",
+    label: "Text",
+    icon: Type,
+    iconClass: "bg-indigo-50 text-indigo-600",
+    clipClass: "border-indigo-300 bg-indigo-100/80 text-indigo-900",
+  },
+  {
+    key: "audio",
+    label: "Audio",
+    icon: Music2,
+    iconClass: "bg-violet-50 text-violet-600",
+    clipClass: "border-violet-300 bg-violet-100/80 text-violet-900",
+  },
 ]
 
-function pickRulerStepMs(durationMs: number): number {
+const CATEGORY_BY_KEY = new Map(CATEGORIES.map((item) => [item.key, item]))
+
+const RULER_STEPS_MS = [
+  50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000,
+  300000,
+]
+
+const RULER_HEIGHT = 30
+const SCENE_ROW_HEIGHT = 34
+const CATEGORY_ROW_HEIGHT = 26
+const ELEMENT_ROW_HEIGHT = 32
+
+const MIN_ZOOM = 1
+const MAX_ZOOM = 8
+
+function pickRulerStepMs(durationMs: number, zoom: number): number {
+  const visibleDuration = durationMs / Math.max(zoom, 1)
+
   for (const step of RULER_STEPS_MS) {
-    if (durationMs / step <= 10) {
+    if (visibleDuration / step <= 8) {
       return step
     }
   }
 
-  return 300000
+  return RULER_STEPS_MS[RULER_STEPS_MS.length - 1]
 }
 
 function formatTickLabel(timeMs: number): string {
+  if (timeMs === 0) {
+    return "0s"
+  }
+
+  if (timeMs < 1000) {
+    return `${(timeMs / 1000)
+      .toFixed(2)
+      .replace(/0+$/, "")
+      .replace(/\.$/, "")}s`
+  }
+
   const seconds = timeMs / 1000
   return Number.isInteger(seconds) ? `${seconds}s` : `${seconds.toFixed(1)}s`
+}
+
+function getCategoryCollapseKey(
+  sceneId: string,
+  category: TimelineCategory
+): string {
+  return `${sceneId}:${category}`
+}
+
+function getElementIconClass(type: SceneElement["type"]): string {
+  return CATEGORY_BY_KEY.get(type)?.iconClass ?? "bg-muted text-muted-foreground"
+}
+
+function getElementClipClass(type: SceneElement["type"]): string {
+  return (
+    CATEGORY_BY_KEY.get(type)?.clipClass ??
+    "border-border bg-muted text-muted-foreground"
+  )
+}
+
+function ElementIcon({
+  type,
+  className,
+}: {
+  type: SceneElement["type"]
+  className?: string
+}) {
+  const meta = CATEGORY_BY_KEY.get(type)
+  const Icon = meta?.icon ?? Type
+
+  return (
+    <span
+      className={cn(
+        "flex size-5 shrink-0 items-center justify-center rounded",
+        getElementIconClass(type),
+        className
+      )}
+    >
+      <Icon className="size-3" />
+    </span>
+  )
+}
+
+interface SceneSummary {
+  scene: Scene
+  startMs: number
+  endMs: number
+  durationMs: number
 }
 
 interface ClipDragState {
@@ -85,29 +222,144 @@ interface KeyframeDragState {
   moved: boolean
 }
 
-function TimelineTrackRow({
+interface ElementQuickControlsProps {
+  element: SceneElement
+  soloActive: boolean
+  onChange: (element: SceneElement) => void
+}
+
+function ElementQuickControls({
   element,
-  label,
-  selected,
-  playheadMs,
-  sceneDurationMs,
-  onSelect,
-  onSeek,
+  soloActive,
   onChange,
-  onBeginGesture,
-  onEndGesture,
-}: {
+}: ElementQuickControlsProps) {
+  const visible = isElementVisible(element)
+  const locked = isElementLocked(element)
+  const isMedia = element.type === "video" || element.type === "audio"
+  const solo = isElementSolo(element)
+  const baseMuted = isMedia
+    ? element.type === "video"
+      ? element.muted !== false
+      : element.muted === true
+    : false
+  const silencedBySolo = soloActive && isMedia && !solo && !baseMuted
+  const effectiveMuted = baseMuted || silencedBySolo
+
+  return (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {isMedia ? (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={baseMuted ? "Unmute track" : "Mute track"}
+            aria-pressed={effectiveMuted}
+            title={
+              silencedBySolo
+                ? "Silenced because another media track is soloed"
+                : baseMuted
+                  ? "Unmute track"
+                  : "Mute track"
+            }
+            onClick={() => onChange({ ...element, muted: !baseMuted })}
+            className={cn(
+              "text-muted-foreground",
+              effectiveMuted && "text-rose-600"
+            )}
+          >
+            {effectiveMuted ? (
+              <VolumeX className="size-3.5" />
+            ) : (
+              <Volume2 className="size-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={solo ? "Unsolo track" : "Solo track"}
+            aria-pressed={solo}
+            title={
+              solo
+                ? "Unsolo track"
+                : "Solo track (silences other video/audio tracks)"
+            }
+            onClick={() => onChange({ ...element, solo: !solo })}
+            className={cn(
+              "text-muted-foreground",
+              solo && "bg-amber-100 text-amber-700 hover:text-amber-800"
+            )}
+          >
+            <Headphones className="size-3.5" />
+          </Button>
+        </>
+      ) : null}
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={visible ? "Hide layer" : "Show layer"}
+        aria-pressed={!visible}
+        title={visible ? "Hide layer" : "Show layer"}
+        onClick={() => onChange({ ...element, visible: !visible })}
+        className={cn("text-muted-foreground", !visible && "text-indigo-600")}
+      >
+        {visible ? (
+          <Eye className="size-3.5" />
+        ) : (
+          <EyeOff className="size-3.5" />
+        )}
+      </Button>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={locked ? "Unlock layer" : "Lock layer"}
+        aria-pressed={locked}
+        title={locked ? "Unlock layer" : "Lock layer"}
+        onClick={() => onChange({ ...element, locked: !locked })}
+        className={cn("text-muted-foreground", locked && "text-amber-600")}
+      >
+        {locked ? (
+          <Lock className="size-3.5" />
+        ) : (
+          <Unlock className="size-3.5" />
+        )}
+      </Button>
+    </div>
+  )
+}
+
+interface TimelineElementLaneProps {
   element: SceneElement
   label: string
   selected: boolean
   playheadMs: number
   sceneDurationMs: number
+  snapEnabled: boolean
   onSelect: (id: string) => void
   onSeek: (timeMs: number) => void
   onChange: (element: SceneElement) => void
   onBeginGesture: () => void
   onEndGesture: () => void
-}) {
+}
+
+function TimelineElementLane({
+  element,
+  label,
+  selected,
+  playheadMs,
+  sceneDurationMs,
+  snapEnabled,
+  onSelect,
+  onSeek,
+  onChange,
+  onBeginGesture,
+  onEndGesture,
+}: TimelineElementLaneProps) {
   const laneRef = useRef<HTMLDivElement>(null)
   const [clipDrag, setClipDrag] = useState<ClipDragState | null>(null)
   const [kfDrag, setKfDrag] = useState<KeyframeDragState | null>(null)
@@ -119,6 +371,7 @@ function TimelineTrackRow({
   const startPercent = (timing.startTimeMs / sceneDurationMs) * 100
   const widthPercent =
     ((timing.endTimeMs - timing.startTimeMs) / sceneDurationMs) * 100
+  const isAudio = element.type === "audio"
 
   function beginClipDrag(
     event: React.PointerEvent<HTMLElement>,
@@ -156,7 +409,9 @@ function TimelineTrackRow({
 
     const deltaRatio = (event.clientX - clipDrag.startClientX) / clipDrag.laneWidth
     const rawDeltaMs = deltaRatio * sceneDurationMs
-    const deltaMs = Math.round(rawDeltaMs / KEYFRAME_SNAP_MS) * KEYFRAME_SNAP_MS
+    const deltaMs = snapEnabled
+      ? Math.round(rawDeltaMs / KEYFRAME_SNAP_MS) * KEYFRAME_SNAP_MS
+      : Math.round(rawDeltaMs)
 
     if (clipDrag.mode === "start") {
       const nextStartMs = clamp(
@@ -248,15 +503,13 @@ function TimelineTrackRow({
     }
 
     const deltaMs = (deltaPx / kfDrag.laneWidth) * sceneDurationMs
-    const targetMs = normalizeTimeMs(
-      kfDrag.originTimeMs + deltaMs,
-      sceneDurationMs
-    )
+    const targetMs = kfDrag.originTimeMs + deltaMs
     const updated = moveKeyframeInElement(
       element,
       kfDrag.keyframeId,
       targetMs,
-      sceneDurationMs
+      sceneDurationMs,
+      snapEnabled
     )
     const movedKeyframe = updated.keyframes?.find(
       (item) => item.id === kfDrag.keyframeId
@@ -277,124 +530,82 @@ function TimelineTrackRow({
     }
   }
 
-  const isText = element.type === "text"
-  const isVideo = element.type === "video"
-
   return (
     <div
+      ref={laneRef}
       data-timeline-track={element.id}
+      onPointerDown={() => onSelect(element.id)}
+      style={{ height: ELEMENT_ROW_HEIGHT }}
       className={cn(
-        "flex items-stretch border-b border-border/70 last:border-b-0",
-        selected ? "bg-indigo-50/45" : "hover:bg-muted/25"
+        "relative border-b border-border/60",
+        selected ? "bg-indigo-50/45" : "hover:bg-muted/20"
       )}
     >
-      <button
-        type="button"
-        onClick={() => onSelect(element.id)}
-        className="flex w-40 shrink-0 items-center gap-2 border-r border-border/70 px-3 py-2 text-left transition-colors sm:w-48"
-      >
-        <span
+      <div className="absolute inset-y-1 flex min-w-0">
+        <div
+          onPointerDown={(event) => beginClipDrag(event, "move")}
+          onPointerMove={moveClipDrag}
+          onPointerUp={endClipDrag}
+          onPointerCancel={endClipDrag}
           className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md",
-            isText
-              ? "bg-indigo-50 text-indigo-600"
-              : isVideo
-                ? "bg-sky-50 text-sky-600"
-                : "bg-emerald-50 text-emerald-600"
+            "absolute inset-y-0 flex cursor-grab items-center rounded-md border px-2 text-[10px] font-medium select-none active:cursor-grabbing",
+            getElementClipClass(element.type),
+            selected && "ring-2 ring-indigo-500/70"
           )}
+          style={{
+            left: `${startPercent}%`,
+            width: `${Math.max(widthPercent, 1.5)}%`,
+          }}
         >
-          {isText ? (
-            <Type className="size-3.5" />
-          ) : isVideo ? (
-            <VideoIcon className="size-3.5" />
-          ) : (
-            <ImageIcon className="size-3.5" />
-          )}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-medium text-foreground">
-            {label}
-          </span>
-          <span className="block text-[10px] text-muted-foreground">
-            {formatTimelineSeconds(timing.startTimeMs)}–
-            {formatTimelineSeconds(timing.endTimeMs)}
-          </span>
-        </span>
-      </button>
-
-      <div
-        ref={laneRef}
-        onPointerDown={() => onSelect(element.id)}
-        className="relative flex-1 py-1.5"
-      >
-        <div className="relative h-7">
-          <div
-            onPointerDown={(event) => beginClipDrag(event, "move")}
+          <span
+            role="presentation"
+            aria-label="Trim start"
+            onPointerDown={(event) => beginClipDrag(event, "start")}
             onPointerMove={moveClipDrag}
             onPointerUp={endClipDrag}
             onPointerCancel={endClipDrag}
-            className={cn(
-              "absolute inset-y-0.5 flex cursor-grab items-center rounded-md border px-2 text-[10px] font-medium select-none active:cursor-grabbing",
-              isText
-                ? "border-indigo-300 bg-indigo-100/80 text-indigo-900"
-                : isVideo
-                  ? "border-sky-300 bg-sky-100/80 text-sky-900"
-                  : "border-emerald-300 bg-emerald-100/80 text-emerald-900",
-              selected && "ring-2 ring-indigo-500/70"
-            )}
-            style={{
-              left: `${startPercent}%`,
-              width: `${Math.max(widthPercent, 1.5)}%`,
-            }}
-          >
-            <span
-              role="presentation"
-              aria-label="Trim start"
-              onPointerDown={(event) => beginClipDrag(event, "start")}
-              onPointerMove={moveClipDrag}
-              onPointerUp={endClipDrag}
-              onPointerCancel={endClipDrag}
-              className="absolute inset-y-0 left-0 w-2 cursor-ew-resize rounded-l-md hover:bg-black/10"
-            />
-            <span className="truncate px-1">{label}</span>
-            <span
-              role="presentation"
-              aria-label="Trim end"
-              onPointerDown={(event) => beginClipDrag(event, "end")}
-              onPointerMove={moveClipDrag}
-              onPointerUp={endClipDrag}
-              onPointerCancel={endClipDrag}
-              className="absolute inset-y-0 right-0 w-2 cursor-ew-resize rounded-r-md hover:bg-black/10"
-            />
-          </div>
-
-          {keyframes.map((keyframe) => {
-            const leftPercent = (keyframe.timeMs / sceneDurationMs) * 100
-            const isActive = activeKeyframe?.id === keyframe.id
-
-            return (
-              <button
-                key={keyframe.id}
-                type="button"
-                aria-label={`Keyframe at ${formatTimelineSeconds(keyframe.timeMs)}`}
-                title={`Keyframe @ ${formatTimelineSeconds(keyframe.timeMs)} (drag to move)`}
-                onPointerDown={(event) =>
-                  beginKeyframeDrag(event, keyframe.id, keyframe.timeMs)
-                }
-                onPointerMove={moveKeyframeDrag}
-                onPointerUp={endKeyframeDrag}
-                onPointerCancel={endKeyframeDrag}
-                className={cn(
-                  "absolute top-1/2 z-10 flex size-3.5 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize items-center justify-center rounded-[2px] border shadow-xs transition-transform",
-                  isActive
-                    ? "scale-125 border-white bg-amber-500 ring-2 ring-amber-400/50"
-                    : "border-white bg-indigo-600 hover:scale-110"
-                )}
-                style={{ left: `${leftPercent}%` }}
-              />
-            )
-          })}
+            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize rounded-l-md hover:bg-black/10"
+          />
+          <span className="truncate px-1">{label}</span>
+          <span
+            role="presentation"
+            aria-label="Trim end"
+            onPointerDown={(event) => beginClipDrag(event, "end")}
+            onPointerMove={moveClipDrag}
+            onPointerUp={endClipDrag}
+            onPointerCancel={endClipDrag}
+            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize rounded-r-md hover:bg-black/10"
+          />
         </div>
+
+        {isAudio
+          ? null
+          : keyframes.map((keyframe) => {
+              const leftPercent = (keyframe.timeMs / sceneDurationMs) * 100
+              const isActive = activeKeyframe?.id === keyframe.id
+
+              return (
+                <button
+                  key={keyframe.id}
+                  type="button"
+                  aria-label={`Keyframe at ${formatTimelineSeconds(keyframe.timeMs)}`}
+                  title={`Keyframe @ ${formatTimelineSeconds(keyframe.timeMs)} (drag to move)`}
+                  onPointerDown={(event) =>
+                    beginKeyframeDrag(event, keyframe.id, keyframe.timeMs)
+                  }
+                  onPointerMove={moveKeyframeDrag}
+                  onPointerUp={endKeyframeDrag}
+                  onPointerCancel={endKeyframeDrag}
+                  className={cn(
+                    "absolute top-1/2 z-10 flex size-3.5 -translate-x-1/2 -translate-y-1/2 rotate-45 cursor-ew-resize items-center justify-center rounded-[2px] border shadow-xs transition-transform",
+                    isActive
+                      ? "scale-125 border-white bg-amber-500 ring-2 ring-amber-400/50"
+                      : "border-white bg-indigo-600 hover:scale-110"
+                  )}
+                  style={{ left: `${leftPercent}%` }}
+                />
+              )
+            })}
       </div>
     </div>
   )
@@ -407,6 +618,9 @@ export function SceneTimeline({
   playheadMs,
   sceneDurationMs,
   isPlaying,
+  scenes,
+  currentSceneId,
+  isDirty,
   onTogglePlay,
   onSeek,
   onSceneDurationChange,
@@ -414,14 +628,60 @@ export function SceneTimeline({
   onChangeElement,
   onBeginElementGesture,
   onEndElementGesture,
+  onSwitchScene,
 }: SceneTimelineProps) {
   const rulerRef = useRef<HTMLDivElement>(null)
   const [scrubPointerId, setScrubPointerId] = useState<number | null>(null)
   const [durationDraft, setDurationDraft] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(MIN_ZOOM)
+  const [snapEnabled, setSnapEnabled] = useState(true)
+  const [collapsedScenes, setCollapsedScenes] = useState<Set<string>>(
+    () => new Set()
+  )
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(
+    () => new Set()
+  )
 
   const durationSeconds = sceneDurationMs / 1000
   const displayDuration =
     durationDraft ?? String(Number(durationSeconds.toFixed(2)))
+
+  const activeScene = useMemo(
+    () => scenes.find((item) => item.id === currentSceneId) ?? null,
+    [scenes, currentSceneId]
+  )
+
+  const sceneSummaries = useMemo<SceneSummary[]>(() => {
+    const ordered = [...scenes].sort((first, second) => first.order - second.order)
+    const summaries: SceneSummary[] = []
+    let cursor = 0
+
+    for (const scene of ordered) {
+      const durationMs =
+        scene.id === currentSceneId
+          ? sceneDurationMs
+          : Math.max(1, Math.round(scene.duration * 1000))
+      const startMs = cursor
+      cursor += durationMs
+      summaries.push({ scene, startMs, endMs: cursor, durationMs })
+    }
+
+    return summaries
+  }, [scenes, currentSceneId, sceneDurationMs])
+
+  const projectDurationMs = sceneSummaries.reduce(
+    (total, summary) => total + summary.durationMs,
+    0
+  )
+
+  const sceneStripColumns = sceneSummaries.length
+    ? sceneSummaries
+        .map(
+          (summary) =>
+            `minmax(120px, ${Math.max(summary.durationMs, 1)}fr)`
+        )
+        .join(" ")
+    : "minmax(120px, 1fr)"
 
   const selectedElement = useMemo(
     () => elements.find((item) => item.id === selectedId) ?? null,
@@ -430,9 +690,99 @@ export function SceneTimeline({
   const activeKeyframe = selectedElement
     ? findKeyframeAtTime(selectedElement.keyframes, playheadMs)
     : null
+  const soloActive = hasSoloedMedia(elements)
+
+  const groupedElements = useMemo(() => {
+    const grouped: Record<TimelineCategory, SceneElement[]> = {
+      video: [],
+      image: [],
+      text: [],
+      audio: [],
+    }
+
+    for (const element of elements) {
+      grouped[element.type].push(element)
+    }
+
+    for (const category of CATEGORIES) {
+      grouped[category.key].sort(
+        (first, second) =>
+          (second.zIndex ?? 0) - (first.zIndex ?? 0)
+      )
+    }
+
+    return grouped
+  }, [elements])
+
+  const sceneCollapsed = collapsedScenes.has(currentSceneId)
+
+  const rows = useMemo(() => {
+    const timelineRows: Array<
+      | { kind: "scene" }
+      | { kind: "category"; category: TimelineCategory; count: number }
+      | { kind: "element"; element: SceneElement }
+    > = [{ kind: "scene" }]
+
+    if (sceneCollapsed) {
+      return timelineRows
+    }
+
+    for (const category of CATEGORIES) {
+      const items = groupedElements[category.key]
+      timelineRows.push({
+        kind: "category",
+        category: category.key,
+        count: items.length,
+      })
+
+      if (
+        collapsedCategories.has(
+          getCategoryCollapseKey(currentSceneId, category.key)
+        )
+      ) {
+        continue
+      }
+
+      for (const element of items) {
+        timelineRows.push({ kind: "element", element })
+      }
+    }
+
+    return timelineRows
+  }, [
+    collapsedCategories,
+    currentSceneId,
+    groupedElements,
+    sceneCollapsed,
+  ])
+
+  function toggleSceneCollapsed() {
+    setCollapsedScenes((previous) => {
+      const next = new Set(previous)
+      if (next.has(currentSceneId)) {
+        next.delete(currentSceneId)
+      } else {
+        next.add(currentSceneId)
+      }
+      return next
+    })
+  }
+
+  function toggleCategoryCollapsed(category: TimelineCategory) {
+    const key = getCategoryCollapseKey(currentSceneId, category)
+    setCollapsedCategories((previous) => {
+      const next = new Set(previous)
+      if (next.has(key)) {
+        next.delete(key)
+      } else {
+        next.add(key)
+      }
+      return next
+    })
+  }
 
   const rulerTicks = useMemo(() => {
-    const stepMs = pickRulerStepMs(sceneDurationMs)
+    const stepMs = pickRulerStepMs(sceneDurationMs, zoom)
     const ticks: number[] = []
     for (let time = 0; time <= sceneDurationMs; time += stepMs) {
       ticks.push(time)
@@ -441,7 +791,7 @@ export function SceneTimeline({
       ticks.push(sceneDurationMs)
     }
     return ticks
-  }, [sceneDurationMs])
+  }, [sceneDurationMs, zoom])
 
   function scrubToClientX(clientX: number) {
     const ruler = rulerRef.current
@@ -498,7 +848,7 @@ export function SceneTimeline({
   }
 
   function handleQuickAddKeyframe() {
-    if (!selectedElement) {
+    if (!selectedElement || selectedElement.type === "audio") {
       return
     }
 
@@ -526,6 +876,12 @@ export function SceneTimeline({
     0,
     100
   )
+  const canAddKeyframe =
+    selectedElement !== null && selectedElement.type !== "audio"
+
+  function handleZoomChange(next: number) {
+    setZoom(clamp(Math.round(next), MIN_ZOOM, MAX_ZOOM))
+  }
 
   return (
     <Card className="overflow-hidden">
@@ -556,6 +912,26 @@ export function SceneTimeline({
           >
             <SkipBack className="size-3.5" />
           </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={() => onSeek(Math.max(0, playheadMs - 100))}
+            aria-label="Step playhead back"
+            title="Step back 100ms"
+          >
+            <ChevronLeft className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={() => onSeek(Math.min(sceneDurationMs, playheadMs + 100))}
+            aria-label="Step playhead forward"
+            title="Step forward 100ms"
+          >
+            <ChevronRight className="size-3.5" />
+          </Button>
           <span
             data-testid="timeline-playhead-readout"
             className="rounded-md border border-border bg-white px-2.5 py-1 font-mono text-xs font-medium text-foreground tabular-nums"
@@ -566,33 +942,91 @@ export function SceneTimeline({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {selectedElement ? (
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 rounded-md border border-border bg-white px-1.5 py-0.5">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              onClick={() => handleZoomChange(zoom - 1)}
+              disabled={zoom <= MIN_ZOOM}
+              aria-label="Zoom timeline out"
+              title="Zoom out"
+            >
+              <Minus className="size-3" />
+            </Button>
+            <input
+              type="range"
+              min={MIN_ZOOM}
+              max={MAX_ZOOM}
+              step={1}
+              value={zoom}
+              onChange={(event) => handleZoomChange(Number(event.target.value))}
+              aria-label="Timeline zoom"
+              className="h-1.5 w-16 cursor-pointer accent-indigo-600"
+            />
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              onClick={() => handleZoomChange(zoom + 1)}
+              disabled={zoom >= MAX_ZOOM}
+              aria-label="Zoom timeline in"
+              title="Zoom in"
+            >
+              <Plus className="size-3" />
+            </Button>
+            <span className="w-6 text-center text-[10px] font-medium text-muted-foreground tabular-nums">
+              {zoom}×
+            </span>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant={snapEnabled ? "secondary" : "outline"}
+            onClick={() => setSnapEnabled((previous) => !previous)}
+            aria-pressed={snapEnabled}
+            title="Snap clip and keyframe drags to 10ms"
+            className={cn(
+              "h-8 gap-1.5 px-2.5 text-xs",
+              snapEnabled && "text-indigo-700"
+            )}
+          >
+            <Magnet className="size-3.5" />
+            Snap
+          </Button>
+
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleQuickAddKeyframe}
+              disabled={!canAddKeyframe}
+              title={
+                canAddKeyframe
+                  ? "Add or update a keyframe at the playhead"
+                  : "Select a text, image, or video layer to add keyframes"
+              }
+              className="h-8 gap-1.5 px-2.5 text-xs"
+            >
+              <Plus className="size-3.5 text-indigo-600" />
+              {activeKeyframe ? "Update Keyframe" : "Add Keyframe"}
+            </Button>
+            {activeKeyframe ? (
               <Button
                 type="button"
-                size="sm"
-                variant="outline"
-                onClick={handleQuickAddKeyframe}
-                className="h-8 gap-1.5 px-2.5 text-xs"
+                size="icon-sm"
+                variant="ghost"
+                onClick={handleQuickRemoveKeyframe}
+                aria-label="Delete keyframe"
+                title="Delete keyframe at playhead"
+                className="text-rose-600 hover:text-rose-700"
               >
-                <Plus className="size-3.5 text-indigo-600" />
-                {activeKeyframe ? "Update Keyframe" : "Add Keyframe"}
+                <Trash2 className="size-3.5" />
               </Button>
-              {activeKeyframe ? (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  onClick={handleQuickRemoveKeyframe}
-                  aria-label="Delete keyframe"
-                  title="Delete keyframe at playhead"
-                  className="text-rose-600 hover:text-rose-700"
-                >
-                  <Trash2 className="size-3.5" />
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           <div className="flex items-center gap-1.5">
             <label
@@ -632,12 +1066,222 @@ export function SceneTimeline({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <div className="relative min-w-[560px]">
-          <div className="flex items-stretch border-b border-border/70 bg-muted/30">
-            <div className="flex w-40 shrink-0 items-center border-r border-border/70 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase sm:w-48">
-              Tracks ({elements.length})
-            </div>
+      <div className="border-b border-border/70 bg-muted/10 px-3 py-2">
+        <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
+          <span className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Scenes · {sceneSummaries.length}
+          </span>
+          <span className="text-[10px] text-muted-foreground">
+            Total {formatTimelineSeconds(projectDurationMs)}
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <div
+            className="grid min-w-full gap-1.5"
+            style={{ gridTemplateColumns: sceneStripColumns }}
+          >
+            {sceneSummaries.map((summary) => {
+              const isActive = summary.scene.id === currentSceneId
+
+              return (
+                <button
+                  key={summary.scene.id}
+                  type="button"
+                  data-scene-block={summary.scene.id}
+                  aria-current={isActive ? "true" : undefined}
+                  title={`${summary.scene.name} · ${formatTimelineSeconds(
+                    summary.durationMs
+                  )}`}
+                  onClick={() => {
+                    if (!isActive) {
+                      onSwitchScene(summary.scene.id)
+                    }
+                  }}
+                  className={cn(
+                    "flex min-w-0 flex-col justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors",
+                    isActive
+                      ? "border-indigo-400 bg-indigo-50/70 ring-1 ring-indigo-300"
+                      : "border-border bg-white hover:border-indigo-200 hover:bg-muted/40"
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-semibold",
+                        isActive
+                          ? "bg-indigo-600 text-white"
+                          : "bg-muted text-muted-foreground"
+                      )}
+                    >
+                      {summary.scene.order + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
+                      {summary.scene.name}
+                    </span>
+                    {isActive && isDirty ? (
+                      <span
+                        aria-label="Unsaved changes in this scene"
+                        title="Unsaved changes"
+                        className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                      />
+                    ) : null}
+                  </span>
+                  <span className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span className="truncate font-mono">
+                      {formatTimelineSeconds(summary.startMs)}–
+                      {formatTimelineSeconds(summary.endMs)}
+                    </span>
+                    <span className="shrink-0 tabular-nums">
+                      {formatTimelineSeconds(summary.durationMs)}
+                    </span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex">
+        <div className="w-52 shrink-0 border-r border-border/70 sm:w-60">
+          <div
+            style={{ height: RULER_HEIGHT }}
+            className="flex items-center border-b border-border/70 bg-muted/30 px-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase"
+          >
+            Tracks
+          </div>
+
+          {rows.map((row) => {
+            if (row.kind === "scene") {
+              return (
+                <div
+                  key="scene-row"
+                  style={{ height: SCENE_ROW_HEIGHT }}
+                  className="flex items-center gap-1.5 border-b border-border/70 bg-muted/20 pr-2 pl-1.5"
+                >
+                  <button
+                    type="button"
+                    onClick={toggleSceneCollapsed}
+                    aria-expanded={!sceneCollapsed}
+                    aria-label={
+                      sceneCollapsed ? "Expand scene group" : "Collapse scene group"
+                    }
+                    className="flex size-5 shrink-0 items-center justify-center rounded outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                  >
+                    <ChevronDown
+                      className={cn(
+                        "size-3.5 text-muted-foreground transition-transform",
+                        sceneCollapsed && "-rotate-90"
+                      )}
+                    />
+                  </button>
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded bg-indigo-600 text-[9px] font-semibold text-white">
+                      {(activeScene?.order ?? 0) + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-foreground">
+                      {activeScene?.name ?? "Current scene"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                    {formatTimelineSeconds(sceneDurationMs)}
+                  </span>
+                </div>
+              )
+            }
+
+            if (row.kind === "category") {
+              const meta =
+                CATEGORY_BY_KEY.get(row.category) ?? CATEGORIES[0]
+              const Icon = meta.icon
+              const expanded = !collapsedCategories.has(
+                getCategoryCollapseKey(currentSceneId, row.category)
+              )
+
+              return (
+                <div
+                  key={`category-${row.category}`}
+                  style={{ height: CATEGORY_ROW_HEIGHT }}
+                  className="flex items-center gap-1 border-b border-border/60 bg-muted/10 pr-2 pl-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleCategoryCollapsed(row.category)}
+                    aria-expanded={expanded}
+                    aria-label={
+                      expanded
+                        ? `Collapse ${meta.label}`
+                        : `Expand ${meta.label}`
+                    }
+                    className="flex size-5 shrink-0 items-center justify-center rounded outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                  >
+                    <ChevronDown
+                      className={cn(
+                        "size-3 text-muted-foreground transition-transform",
+                        !expanded && "-rotate-90"
+                      )}
+                    />
+                  </button>
+                  <span
+                    className={cn(
+                      "flex size-4 shrink-0 items-center justify-center rounded",
+                      meta.iconClass
+                    )}
+                  >
+                    <Icon className="size-2.5" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
+                    {meta.label}
+                  </span>
+                  <span className="shrink-0 rounded bg-background px-1 text-[9px] font-medium text-muted-foreground tabular-nums">
+                    {row.count}
+                  </span>
+                </div>
+              )
+            }
+
+            const element = row.element
+            const selected = element.id === selectedId
+            const label = getSceneElementLabel(element, assetsById)
+
+            return (
+              <div
+                key={element.id}
+                data-timeline-hierarchy-id={element.id}
+                style={{ height: ELEMENT_ROW_HEIGHT }}
+                className={cn(
+                  "flex items-center gap-1 border-b border-border/60 pr-1.5 pl-6",
+                  selected ? "bg-indigo-50/60" : "hover:bg-muted/20"
+                )}
+              >
+                <ElementIcon type={element.type} />
+                <button
+                  type="button"
+                  onClick={() => onSelect(element.id)}
+                  aria-pressed={selected}
+                  className={cn(
+                    "min-w-0 flex-1 truncate rounded px-1 py-0.5 text-left text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40",
+                    selected ? "font-medium text-foreground" : "text-foreground"
+                  )}
+                  title={label}
+                >
+                  {label}
+                </button>
+                <ElementQuickControls
+                  element={element}
+                  soloActive={soloActive}
+                  onChange={onChangeElement}
+                />
+              </div>
+            )
+          })}
+        </div>
+
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <div
+            className="relative"
+            style={{ width: `${zoom * 100}%`, minWidth: "100%" }}
+          >
             <div
               ref={rulerRef}
               role="slider"
@@ -659,7 +1303,8 @@ export function SceneTimeline({
                   onSeek(Math.min(sceneDurationMs, playheadMs + 100))
                 }
               }}
-              className="relative h-7 flex-1 cursor-pointer select-none"
+              style={{ height: RULER_HEIGHT }}
+              className="relative cursor-pointer border-b border-border/70 bg-muted/30 select-none"
             >
               {rulerTicks.map((tickMs) => {
                 const percent = (tickMs / sceneDurationMs) * 100
@@ -683,42 +1328,69 @@ export function SceneTimeline({
                 )
               })}
             </div>
-          </div>
 
-          <div className="relative">
-            {elements.length === 0 ? (
-              <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-                Add text, an image, or a video above to create timeline tracks.
-              </div>
-            ) : (
-              elements.map((element) => (
-                <TimelineTrackRow
-                  key={element.id}
-                  element={element}
-                  label={getSceneElementLabel(element, assetsById)}
-                  selected={element.id === selectedId}
+            {rows.map((row) => {
+              if (row.kind === "scene") {
+                return (
+                  <div
+                    key="scene-lane"
+                    style={{ height: SCENE_ROW_HEIGHT }}
+                    className="relative border-b border-border/70 bg-muted/10"
+                  >
+                    <div className="absolute inset-x-0 inset-y-1.5 flex items-center rounded-md border border-indigo-200/70 bg-indigo-50/40 px-2 text-[9px] font-medium text-indigo-700">
+                      <span className="truncate">
+                        Scene clip · {formatTimelineSeconds(sceneDurationMs)}
+                      </span>
+                    </div>
+                  </div>
+                )
+              }
+
+              if (row.kind === "category") {
+                return (
+                  <div
+                    key={`category-lane-${row.category}`}
+                    style={{ height: CATEGORY_ROW_HEIGHT }}
+                    className="border-b border-border/60 bg-muted/10"
+                  />
+                )
+              }
+
+              return (
+                <TimelineElementLane
+                  key={row.element.id}
+                  element={row.element}
+                  label={getSceneElementLabel(row.element, assetsById)}
+                  selected={row.element.id === selectedId}
                   playheadMs={playheadMs}
                   sceneDurationMs={sceneDurationMs}
+                  snapEnabled={snapEnabled}
                   onSelect={onSelect}
                   onSeek={onSeek}
                   onChange={onChangeElement}
                   onBeginGesture={onBeginElementGesture}
                   onEndGesture={onEndElementGesture}
                 />
-              ))
-            )}
+              )
+            })}
 
-            <div className="pointer-events-none absolute inset-y-0 right-0 left-40 sm:left-48">
+            <div className="pointer-events-none absolute inset-y-0 right-0 left-0">
               <div
                 className="absolute inset-y-0 w-px bg-indigo-600"
                 style={{ left: `${playheadPercent}%` }}
               >
-                <span className="absolute -top-2 -left-1.5 h-2.5 w-3 rounded-b-sm bg-indigo-600" />
+                <span className="absolute top-0 -left-1.5 h-2.5 w-3 rounded-b-sm bg-indigo-600" />
               </div>
             </div>
           </div>
         </div>
       </div>
+
+      {elements.length === 0 ? (
+        <div className="border-t border-border/70 px-4 py-3 text-center text-[11px] text-muted-foreground">
+          Add text, an image, a video, or audio above to create timeline tracks.
+        </div>
+      ) : null}
     </Card>
   )
 }
