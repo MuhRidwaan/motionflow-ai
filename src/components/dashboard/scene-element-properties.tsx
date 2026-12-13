@@ -39,11 +39,18 @@ import {
 import type {
   Asset,
   SceneAudioElement,
+  SceneCaptionElement,
   SceneElement,
   SceneImageElement,
   SceneTextElement,
   SceneVideoElement,
 } from "@/lib/database/types"
+import {
+  CAPTION_ANIMATION_STYLES,
+  CAPTION_FONT_OPTIONS,
+  CAPTION_TEXT_ALIGN_OPTIONS,
+  hexToRgba,
+} from "@/lib/captions"
 import {
   formatDimensions,
   formatFileSize,
@@ -317,11 +324,13 @@ function DeleteElementButton({
       <Trash2 className="size-3.5" />
       {element.type === "text"
         ? "Delete text"
-        : element.type === "video"
-          ? "Delete video"
-          : element.type === "audio"
-            ? "Delete audio"
-            : "Delete image"}
+        : element.type === "caption"
+          ? "Delete caption"
+          : element.type === "video"
+            ? "Delete video"
+            : element.type === "audio"
+              ? "Delete audio"
+              : "Delete image"}
     </Button>
   )
 }
@@ -332,6 +341,7 @@ function SharedElementAnimationSections({
   canvasHeight,
   playheadMs,
   sceneDurationMs,
+  showKeyframes = true,
   onSeek,
   onChange,
   onDelete,
@@ -343,6 +353,7 @@ function SharedElementAnimationSections({
   canvasHeight: number
   playheadMs: number
   sceneDurationMs: number
+  showKeyframes?: boolean
   onSeek: (timeMs: number) => void
   onChange: (element: SceneElement) => void
   onDelete: () => void
@@ -481,61 +492,63 @@ function SharedElementAnimationSections({
         </div>
       </PropertiesSection>
 
-      <PropertiesSection title="Keyframes">
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleAddOrUpdateKeyframe}
-            className="h-8 flex-1 gap-1.5 text-xs"
-          >
-            <Plus className="size-3.5 text-indigo-600" />
-            {activeKeyframe ? "Update keyframe" : "Add keyframe"}
-          </Button>
-          {activeKeyframe ? (
+      {showKeyframes ? (
+        <PropertiesSection title="Keyframes">
+          <div className="flex items-center gap-2">
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
-              onClick={handleRemoveActiveKeyframe}
-              aria-label="Delete keyframe at playhead"
-              className="h-8 px-2.5 text-xs text-rose-600 hover:text-rose-700"
+              onClick={handleAddOrUpdateKeyframe}
+              className="h-8 flex-1 gap-1.5 text-xs"
             >
-              <Trash2 className="size-3.5" />
+              <Plus className="size-3.5 text-indigo-600" />
+              {activeKeyframe ? "Update keyframe" : "Add keyframe"}
             </Button>
-          ) : null}
-        </div>
-
-        {keyframes.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {keyframes.map((keyframe) => {
-              const isActive = activeKeyframe?.id === keyframe.id
-              return (
-                <button
-                  key={keyframe.id}
-                  type="button"
-                  onClick={() => onSeek(keyframe.timeMs)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-medium transition-colors",
-                    isActive
-                      ? "border-indigo-400 bg-indigo-50 text-indigo-700"
-                      : "border-border bg-white text-muted-foreground hover:border-indigo-200 hover:text-foreground"
-                  )}
-                >
-                  <Diamond className="size-2.5 fill-current" />
-                  {formatTimelineSeconds(keyframe.timeMs)}
-                </button>
-              )
-            })}
+            {activeKeyframe ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleRemoveActiveKeyframe}
+                aria-label="Delete keyframe at playhead"
+                className="h-8 px-2.5 text-xs text-rose-600 hover:text-rose-700"
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            ) : null}
           </div>
-        ) : (
-          <p className="text-[11px] text-muted-foreground">
-            Add keyframes at different times to animate position, scale,
-            opacity, or rotation.
-          </p>
-        )}
-      </PropertiesSection>
+
+          {keyframes.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {keyframes.map((keyframe) => {
+                const isActive = activeKeyframe?.id === keyframe.id
+                return (
+                  <button
+                    key={keyframe.id}
+                    type="button"
+                    onClick={() => onSeek(keyframe.timeMs)}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-medium transition-colors",
+                      isActive
+                        ? "border-indigo-400 bg-indigo-50 text-indigo-700"
+                        : "border-border bg-white text-muted-foreground hover:border-indigo-200 hover:text-foreground"
+                    )}
+                  >
+                    <Diamond className="size-2.5 fill-current" />
+                    {formatTimelineSeconds(keyframe.timeMs)}
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Add keyframes at different times to animate position, scale,
+              opacity, or rotation.
+            </p>
+          )}
+        </PropertiesSection>
+      ) : null}
 
       <PropertiesSection title="Clip timing">
         <div className="grid grid-cols-2 gap-3">
@@ -1172,6 +1185,279 @@ function AudioElementProperties({
   )
 }
 
+function CaptionElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  onSeek,
+  onChange,
+  onDelete,
+  onEditStart,
+  onEditEnd,
+}: {
+  element: SceneCaptionElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneCaptionElement) => void
+  onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
+}) {
+  const width = fractionToPx(element.width, canvasWidth)
+  const fontSize = fractionToPx(element.fontSize, canvasWidth)
+  const previewFontSize = clamp(
+    Math.round(element.fontSize * canvasWidth * 0.28),
+    12,
+    22
+  )
+
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Caption">
+        <Field label="Text" htmlFor="element-caption-text">
+          <Textarea
+            id="element-caption-text"
+            value={element.text}
+            onChange={(event) =>
+              onChange({ ...element, text: event.target.value })
+            }
+            onFocus={onEditStart}
+            onBlur={onEditEnd}
+            rows={3}
+            maxLength={2000}
+            placeholder="Type the subtitle for this cue..."
+            className="min-h-16 text-xs"
+          />
+        </Field>
+
+        <Field label="Animation style" htmlFor="element-caption-animation">
+          <select
+            id="element-caption-animation"
+            value={element.animationStyle}
+            onChange={(event) =>
+              onChange({
+                ...element,
+                animationStyle: event.target
+                  .value as SceneCaptionElement["animationStyle"],
+              })
+            }
+            className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+          >
+            {CAPTION_ANIMATION_STYLES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <p className="text-[11px] text-muted-foreground">
+          {
+            CAPTION_ANIMATION_STYLES.find(
+              (option) => option.value === element.animationStyle
+            )?.description
+          }
+        </p>
+
+        <div
+          className="rounded-lg border border-border p-2.5 text-center"
+          style={{
+            backgroundColor: element.backgroundEnabled
+              ? hexToRgba(element.backgroundColor, 0.82)
+              : "#0f172a",
+          }}
+        >
+          <span
+            style={{
+              color: element.color,
+              fontFamily: element.fontFamily,
+              fontSize: `${previewFontSize}px`,
+              fontWeight: element.fontWeight,
+              lineHeight: 1.2,
+            }}
+          >
+            {element.text.trim() || "Caption preview"}
+          </span>
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Typography">
+        <Field label="Font family" htmlFor="element-caption-font-family">
+          <select
+            id="element-caption-font-family"
+            value={element.fontFamily}
+            onChange={(event) =>
+              onChange({ ...element, fontFamily: event.target.value })
+            }
+            className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+          >
+            {CAPTION_FONT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <NumberField
+            id="element-caption-font-size"
+            label="Font size"
+            value={fontSize}
+            min={1}
+            max={Math.round(canvasWidth * MAX_FONT_SIZE_RATIO)}
+            suffix="px"
+            onChange={(next) =>
+              onChange({
+                ...element,
+                fontSize: clamp(
+                  pxToFraction(next, canvasWidth),
+                  MIN_FONT_SIZE_RATIO,
+                  MAX_FONT_SIZE_RATIO
+                ),
+              })
+            }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+
+          <Field label="Weight" htmlFor="element-caption-font-weight">
+            <select
+              id="element-caption-font-weight"
+              value={element.fontWeight}
+              onChange={(event) =>
+                onChange({ ...element, fontWeight: Number(event.target.value) })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {FONT_WEIGHT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Text align" htmlFor="element-caption-align">
+            <select
+              id="element-caption-align"
+              value={element.textAlign}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  textAlign: event.target
+                    .value as SceneCaptionElement["textAlign"],
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CAPTION_TEXT_ALIGN_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <NumberField
+            id="element-caption-width"
+            label="Box width"
+            value={width}
+            min={1}
+            max={canvasWidth}
+            suffix="px"
+            onChange={(next) =>
+              onChange({
+                ...element,
+                width: clamp(pxToFraction(next, canvasWidth), 0.05, 1),
+              })
+            }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+        </div>
+      </PropertiesSection>
+
+      <PropertiesSection title="Colors & background">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={element.backgroundEnabled}
+          onClick={() =>
+            onChange({
+              ...element,
+              backgroundEnabled: !element.backgroundEnabled,
+            })
+          }
+          className="h-8 w-full justify-start gap-1.5 text-xs"
+        >
+          {element.backgroundEnabled
+            ? "Background box: on"
+            : "Background box: off"}
+        </Button>
+
+        <ColorField
+          id="element-caption-color"
+          label="Text color"
+          value={element.color}
+          onChange={(color) => onChange({ ...element, color })}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+
+        <ColorField
+          id="element-caption-background-color"
+          label="Background color"
+          value={element.backgroundColor}
+          onChange={(backgroundColor) =>
+            onChange({ ...element, backgroundColor })
+          }
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+
+        <ColorField
+          id="element-caption-highlight-color"
+          label="Highlight color"
+          value={element.highlightColor}
+          onChange={(highlightColor) =>
+            onChange({ ...element, highlightColor })
+          }
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+
+        <p className="text-[11px] text-muted-foreground">
+          Highlight color is used by karaoke and highlight styles. Caption word
+          timing follows the cue start and end automatically.
+        </p>
+      </PropertiesSection>
+
+      <SharedElementAnimationSections
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        showKeyframes={false}
+        onSeek={onSeek}
+        onChange={(updated) => onChange(updated as SceneCaptionElement)}
+        onDelete={onDelete}
+        onEditStart={onEditStart}
+        onEditEnd={onEditEnd}
+      />
+    </div>
+  )
+}
+
 export function SceneElementProperties({
   element,
   canvasWidth,
@@ -1215,6 +1501,19 @@ export function SceneElementProperties({
 
       {element.type === "text" ? (
         <TextElementProperties
+          element={element}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
+      ) : element.type === "caption" ? (
+        <CaptionElementProperties
           element={element}
           canvasWidth={canvasWidth}
           canvasHeight={canvasHeight}

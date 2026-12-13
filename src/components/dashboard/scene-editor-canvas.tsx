@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { ImageOff } from "lucide-react"
 import { cn } from "cn"
 
@@ -15,9 +15,17 @@ import {
   updateElementTransformAtTime,
   type EvaluatedElementState,
 } from "@/lib/animation"
+import {
+  buildCaptionWordTimings,
+  getActiveCaptionWordIndex,
+  hexToRgba,
+  resolveCaptionCueTiming,
+} from "@/lib/captions"
 import type {
   Asset,
+  CaptionTextAlign,
   SceneAudioElement,
+  SceneCaptionElement,
   SceneElement,
   SceneVideoElement,
 } from "@/lib/database/types"
@@ -42,6 +50,9 @@ interface SceneEditorCanvasProps {
   playheadMs: number
   sceneDurationMs: number
   isPlaying: boolean
+  /** Renders the scene without editing gestures, selection UI, or hotkeys. */
+  readOnly?: boolean
+  className?: string
   onSelect: (id: string | null) => void
   onChange: (element: SceneElement) => void
   onDelete: (id: string) => void
@@ -388,12 +399,227 @@ function SceneAudioPlayback({
   )
 }
 
+interface CanvasCaptionProps {
+  element: SceneCaptionElement
+  playheadMs: number
+  sceneDurationMs: number
+  opacity: number
+  /** Stage width / height, used to fit the caption inside its placement box. */
+  canvasAspect: number
+}
+
+const CAPTION_LINE_HEIGHT = 1.2
+const CAPTION_AVERAGE_CHAR_EM = 0.52
+const CAPTION_FIT_SAFETY = 0.94
+
+function captionJustifyContent(
+  align: CaptionTextAlign
+): React.CSSProperties["justifyContent"] {
+  if (align === "left") {
+    return "flex-start"
+  }
+
+  if (align === "right") {
+    return "flex-end"
+  }
+
+  return "center"
+}
+
+/**
+ * Generated captions live in a fixed-height box. A fixed font size overflowed
+ * that box (and was clipped top and bottom) as soon as the sentence was longer
+ * than one line, so the largest font size that still fits the wrapped text is
+ * resolved here. Both units are stage width ratios, which keeps the result
+ * identical in the editor and the full project preview.
+ */
+function resolveCaptionFontSize(
+  element: SceneCaptionElement,
+  canvasAspect: number
+): number {
+  const requested = clamp(
+    element.fontSize,
+    MIN_FONT_SIZE_RATIO,
+    MAX_FONT_SIZE_RATIO
+  )
+  const text = element.text.trim()
+
+  if (!text) {
+    return requested
+  }
+
+  const width = clamp(element.width, 0.1, 1)
+  const height = clamp(element.height, 0.05, 1)
+  // element.height is a share of the stage height; convert it to stage width
+  // units because element.fontSize is a share of the stage width.
+  const availableHeight =
+    (height * CAPTION_FIT_SAFETY) / Math.max(0.1, canvasAspect)
+  const verticalPadding = element.backgroundEnabled ? 0.6 : 0
+  const textWidth = width * CAPTION_FIT_SAFETY
+
+  const fits = (fontSize: number): boolean => {
+    const charsPerLine = Math.max(
+      6,
+      textWidth / (CAPTION_AVERAGE_CHAR_EM * fontSize)
+    )
+    const lines = Math.max(1, Math.ceil(text.length / charsPerLine))
+    const needed = fontSize * (lines * CAPTION_LINE_HEIGHT + verticalPadding)
+
+    return needed <= availableHeight
+  }
+
+  if (fits(requested)) {
+    return requested
+  }
+
+  // Binary search keeps the caption as large as possible without clipping.
+  let low = MIN_FONT_SIZE_RATIO
+  let high = requested
+
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    const mid = (low + high) / 2
+
+    if (fits(mid)) {
+      low = mid
+    } else {
+      high = mid
+    }
+  }
+
+  return low
+}
+
+/**
+ * Renders one caption cue from the shared editor playhead. All four animation
+ * styles are pure functions of `playheadMs`; no timers, CSS animation clocks, or
+ * second playback loop are involved.
+ */
+function CanvasCaption({
+  element,
+  playheadMs,
+  sceneDurationMs,
+  opacity,
+  canvasAspect,
+}: CanvasCaptionProps) {
+  const timing = resolveCaptionCueTiming(element, sceneDurationMs)
+  const cueDurationMs = Math.max(1, timing.endTimeMs - timing.startTimeMs)
+  const elapsedMs = clamp(playheadMs - timing.startTimeMs, 0, cueDurationMs)
+  const wordTimings = buildCaptionWordTimings(
+    element.text,
+    timing.startTimeMs,
+    timing.endTimeMs
+  )
+  const activeWordIndex = getActiveCaptionWordIndex(wordTimings, playheadMs)
+  const enterProgress = clamp(elapsedMs / 220, 0, 1)
+  const captionScale =
+    element.animationStyle === "pop-up" ? 0.86 + 0.14 * enterProgress : 1
+  const words = wordTimings
+  const fontSize = useMemo(
+    () => resolveCaptionFontSize(element, canvasAspect),
+    [element, canvasAspect]
+  )
+
+  const backgroundStyle = element.backgroundEnabled
+    ? {
+        backgroundColor: hexToRgba(element.backgroundColor, 0.82),
+        borderRadius: "0.35em",
+        padding: "0.3em 0.55em",
+      }
+    : {
+        textShadow: "0 1px 3px rgba(0, 0, 0, 0.65)",
+      }
+
+  return (
+    <div
+      data-caption-cue={element.id}
+      data-caption-style={element.animationStyle}
+      style={{
+        opacity,
+        width: "100%",
+        color: element.color,
+        fontFamily: element.fontFamily,
+        fontSize: `${fontSize * 100}cqw`,
+        fontWeight: element.fontWeight,
+        lineHeight: CAPTION_LINE_HEIGHT,
+        textAlign: element.textAlign,
+      }}
+    >
+      <span
+        style={{
+          display: "inline-block",
+          maxWidth: "100%",
+          transform: `scale(${captionScale})`,
+          transformOrigin: "center bottom",
+          ...backgroundStyle,
+        }}
+      >
+        <span
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: captionJustifyContent(element.textAlign),
+            columnGap: "0.28em",
+            rowGap: "0.1em",
+          }}
+        >
+          {words.map((word) => {
+            const active = word.index === activeWordIndex
+            const revealed =
+              element.animationStyle !== "word-by-word" ||
+              word.index <= activeWordIndex
+            let color = element.color
+            let wordBackground = "transparent"
+            let boxShadow: string | undefined
+            let wordScale = 1
+
+            if (element.animationStyle === "karaoke") {
+              color = active
+                ? element.highlightColor
+                : hexToRgba(element.color, 0.62)
+              wordScale = active ? 1.04 : 1
+            }
+
+            if (element.animationStyle === "highlight" && active) {
+              color = "#0f172a"
+              wordBackground = element.highlightColor
+              boxShadow = `0 0 0 0.14em ${element.highlightColor}`
+            }
+
+            return (
+              <span
+                key={`${word.index}-${word.word}`}
+                style={{
+                  display: "inline-block",
+                  opacity: revealed ? 1 : 0,
+                  color,
+                  backgroundColor: wordBackground,
+                  boxShadow,
+                  borderRadius: "0.18em",
+                  transform: `scale(${wordScale})`,
+                  overflowWrap: "break-word",
+                }}
+              >
+                {word.word}
+              </span>
+            )
+          })}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/**
+ * The word-timing helper always returns at least one entry for non-empty text,
+ * so an empty sanitized cue simply renders nothing.
+ */
 interface CanvasElementProps {
   element: SceneElement
   evaluated: EvaluatedElementState
   asset: Asset | null
   selected: boolean
   isPlaying: boolean
+  readOnly: boolean
   playheadMs: number
   sceneDurationMs: number
   canvasWidth: number
@@ -412,6 +638,7 @@ function CanvasElement({
   asset,
   selected,
   isPlaying,
+  readOnly,
   playheadMs,
   sceneDurationMs,
   canvasWidth,
@@ -428,6 +655,10 @@ function CanvasElement({
   const locked = isElementLocked(element)
 
   function beginDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (readOnly) {
+      return
+    }
+
     if (event.pointerType === "mouse" && event.button !== 0) {
       return
     }
@@ -494,7 +725,11 @@ function CanvasElement({
   }
 
   function beginResize(event: React.PointerEvent<HTMLSpanElement>) {
-    if (element.type === "text") {
+    if (readOnly) {
+      return
+    }
+
+    if (element.type === "text" || element.type === "caption") {
       return
     }
 
@@ -564,11 +799,12 @@ function CanvasElement({
     }
   }
 
-  const selectionClass = isPlaying
-    ? ""
-    : selected
-      ? "ring-2 ring-indigo-500 ring-offset-2 ring-offset-white/40"
-      : "hover:ring-2 hover:ring-indigo-300"
+  const selectionClass =
+    isPlaying || readOnly
+      ? ""
+      : selected
+        ? "ring-2 ring-indigo-500 ring-offset-2 ring-offset-white/40"
+        : "hover:ring-2 hover:ring-indigo-300"
 
   const transformCss = `scale(${evaluated.scale}) rotate(${evaluated.rotation}deg)`
 
@@ -587,7 +823,7 @@ function CanvasElement({
           event.stopPropagation()
           onSelect(element.id)
 
-          if (locked) {
+          if (locked || readOnly) {
             return
           }
 
@@ -599,7 +835,11 @@ function CanvasElement({
         }}
         className={cn(
           "absolute min-h-[1em] touch-none rounded-sm outline-none select-none",
-          locked ? "cursor-pointer" : "cursor-move",
+          readOnly
+            ? "cursor-default"
+            : locked
+              ? "cursor-pointer"
+              : "cursor-move",
           selectionClass
         )}
         style={{
@@ -631,6 +871,60 @@ function CanvasElement({
     )
   }
 
+  if (element.type === "caption") {
+    return (
+      <div
+        role="button"
+        tabIndex={-1}
+        aria-label={`Caption cue: ${element.text.slice(0, 40)}`}
+        aria-pressed={selected}
+        onPointerDown={beginDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={(event) => {
+          event.stopPropagation()
+          onSelect(element.id)
+
+          if (locked || readOnly) {
+            return
+          }
+
+          const captionInput = document.getElementById("element-caption-text")
+          if (captionInput instanceof HTMLTextAreaElement) {
+            captionInput.focus()
+            captionInput.select()
+          }
+        }}
+        className={cn(
+          "absolute flex touch-none items-center overflow-hidden rounded-sm outline-none select-none",
+          readOnly
+            ? "cursor-default"
+            : locked
+              ? "cursor-pointer"
+              : "cursor-move",
+          selectionClass
+        )}
+        style={{
+          left: `${evaluated.x * 100}%`,
+          top: `${evaluated.y * 100}%`,
+          width: `${element.width * 100}%`,
+          height: `${element.height * 100}%`,
+          transform: transformCss,
+          transformOrigin: "center center",
+        }}
+      >
+        <CanvasCaption
+          element={element}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          opacity={evaluated.opacity}
+          canvasAspect={canvasWidth / Math.max(canvasHeight, 1)}
+        />
+      </div>
+    )
+  }
+
   const isVideo = element.type === "video"
   const isMedia = element.type === "image" || isVideo
 
@@ -652,7 +946,11 @@ function CanvasElement({
       onPointerCancel={endDrag}
       className={cn(
         "group absolute touch-none rounded-sm outline-none select-none",
-        locked ? "cursor-pointer" : "cursor-move",
+        readOnly
+          ? "cursor-default"
+          : locked
+            ? "cursor-pointer"
+            : "cursor-move",
         selectionClass
       )}
       style={{
@@ -686,7 +984,7 @@ function CanvasElement({
         )}
       </div>
 
-      {selected && !isPlaying && !locked && isMedia ? (
+      {selected && !isPlaying && !locked && !readOnly && isMedia ? (
         <span
           role="presentation"
           aria-hidden="true"
@@ -698,7 +996,7 @@ function CanvasElement({
         />
       ) : null}
 
-      {selected && !isPlaying ? (
+      {selected && !isPlaying && !readOnly ? (
         <span className="absolute top-1 left-1 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-medium text-white">
           {isVideo ? "Video" : "Image"}
         </span>
@@ -717,6 +1015,8 @@ export function SceneEditorCanvas({
   playheadMs,
   sceneDurationMs,
   isPlaying,
+  readOnly = false,
+  className,
   onSelect,
   onChange,
   onDelete,
@@ -734,7 +1034,7 @@ export function SceneEditorCanvas({
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (!selectedId) {
+    if (readOnly || !selectedId) {
       return
     }
 
@@ -752,7 +1052,10 @@ export function SceneEditorCanvas({
 
   return (
     <div
-      className="flex h-[44vh] min-h-[260px] max-h-[420px] w-full items-center justify-center xl:h-auto xl:min-h-0 xl:max-h-none xl:flex-1"
+      className={cn(
+        "flex h-[44vh] min-h-[260px] max-h-[420px] w-full items-center justify-center xl:h-auto xl:min-h-0 xl:max-h-none xl:flex-1",
+        className
+      )}
       style={{ containerType: "size" }}
     >
       <div
@@ -763,7 +1066,7 @@ export function SceneEditorCanvas({
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onPointerDown={(event) => {
-          if (event.target === event.currentTarget) {
+          if (!readOnly && event.target === event.currentTarget) {
             onSelect(null)
           }
         }}
@@ -803,6 +1106,7 @@ export function SceneEditorCanvas({
               }
               selected={element.id === selectedId}
               isPlaying={isPlaying}
+              readOnly={readOnly}
               playheadMs={playheadMs}
               sceneDurationMs={sceneDurationMs}
               canvasWidth={safeWidth}
@@ -820,7 +1124,7 @@ export function SceneEditorCanvas({
           )
         })}
 
-        {elements.length === 0 ? (
+        {elements.length === 0 && !readOnly ? (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">
             <span className="text-xs font-medium text-slate-500">
               This scene is empty

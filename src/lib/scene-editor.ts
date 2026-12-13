@@ -316,16 +316,21 @@ export function isMediaElementMuted(
 }
 
 /**
- * Human friendly layer label. Text layers use their content and image layers
- * use the linked asset name, with safe fallbacks when data is missing.
+ * Human friendly layer label. Text and caption layers use their content, and
+ * media layers use the linked asset name, with safe fallbacks when data is
+ * missing.
  */
 export function getSceneElementLabel(
   element: SceneElement,
   assetsById: ReadonlyMap<string, Asset>
 ): string {
-  if (element.type === "text") {
+  if (element.type === "text" || element.type === "caption") {
     const text = element.text.trim().replace(/\s+/g, " ")
-    return text ? text.slice(0, 40) : "Text layer"
+    return text
+      ? text.slice(0, 40)
+      : element.type === "caption"
+        ? "Caption cue"
+        : "Text layer"
   }
 
   return (

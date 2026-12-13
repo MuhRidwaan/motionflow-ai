@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import gsap from "gsap"
 import {
   ArrowLeft,
+  Captions,
   Check,
   Clapperboard,
   Images,
@@ -13,12 +14,16 @@ import {
   Redo2,
   RefreshCw,
   Save,
+  Sparkles,
   TriangleAlert,
   Type,
   Undo2,
 } from "lucide-react"
 import { cn } from "cn"
 
+import { AiGenerationDialog } from "@/components/dashboard/ai-generation-dialog"
+import type { AiGenerationApplyOptions } from "@/components/dashboard/ai-generation-form"
+import { CaptionStudioDialog } from "@/components/dashboard/caption-studio-dialog"
 import { SceneEditorCanvas } from "@/components/dashboard/scene-editor-canvas"
 import {
   SceneCanvasSettings,
@@ -26,6 +31,11 @@ import {
 } from "@/components/dashboard/scene-element-properties"
 import { SceneLayersPanel } from "@/components/dashboard/scene-layers-panel"
 import { SceneMediaPickerDialog } from "@/components/dashboard/scene-media-picker-dialog"
+import {
+  SceneProjectPreview,
+  type ProjectPreviewScene,
+  type ProjectPreviewStatus,
+} from "@/components/dashboard/scene-project-preview"
 import { SceneTimeline } from "@/components/dashboard/scene-timeline"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -41,10 +51,23 @@ import {
 import { useEditorHistory } from "@/hooks/use-editor-history"
 import { useSceneEditor } from "@/hooks/use-scene-editor"
 import {
+  buildAiAudioElement,
+  buildAiSceneElements,
+  resolveAiNarrationWindow,
+  type AiGeneratedScene,
+} from "@/lib/ai/ai-generation"
+import { createAiVoiceoverAsset, deleteAiVoiceoverAsset } from "@/lib/ai/voiceover-asset"
+import {
   clampElementTimingForDuration,
   resolveSceneDurationMs,
 } from "@/lib/animation"
 import {
+  createCaptionElement,
+  type CaptionCueDraft,
+} from "@/lib/captions"
+import {
+  MAX_ELEMENTS,
+  getSceneElements,
   saveSceneEditor,
   verifyAudioAssetAvailable,
   verifyImageAssetAvailable,
@@ -54,6 +77,7 @@ import type {
   Asset,
   Project,
   Scene,
+  SceneCaptionElement,
   SceneElement,
 } from "@/lib/database/types"
 import type { EditorDocument, EditorDocumentUpdater } from "@/lib/editor-history"
@@ -230,12 +254,24 @@ function SceneEditorWorkspace({
   const [isPlaying, setIsPlaying] = useState(false)
   const playheadRef = useRef(0)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [captionStudioOpen, setCaptionStudioOpen] = useState(false)
+  const [aiDialogOpen, setAiDialogOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const [pendingSceneId, setPendingSceneId] = useState<string | null>(null)
   const fieldSessionRef = useRef<number | null>(null)
   const pointerSessionRef = useRef<number | null>(null)
+  const projectPreviewSessionRef = useRef(0)
+  const [projectPreviewOpen, setProjectPreviewOpen] = useState(false)
+  const [projectPreviewStatus, setProjectPreviewStatus] =
+    useState<ProjectPreviewStatus>("loading")
+  const [projectPreviewError, setProjectPreviewError] = useState<string | null>(
+    null
+  )
+  const [projectPreviewScenes, setProjectPreviewScenes] = useState<
+    ProjectPreviewScene[]
+  >([])
 
   const sceneDurationMs = resolveSceneDurationMs(durationSeconds)
 
@@ -249,6 +285,14 @@ function SceneEditorWorkspace({
     [elements, selectedId]
   )
   const activeSelectedId = selectedElement ? selectedId : null
+
+  const sceneCaptions = useMemo(
+    () =>
+      elements.filter(
+        (element): element is SceneCaptionElement => element.type === "caption"
+      ),
+    [elements]
+  )
 
   const selectedAsset =
     selectedElement &&
@@ -405,7 +449,13 @@ function SceneEditorWorkspace({
         target instanceof HTMLButtonElement ||
         target?.isContentEditable
 
-      if (isInteractive || pickerOpen) {
+      if (
+        isInteractive ||
+        pickerOpen ||
+        projectPreviewOpen ||
+        captionStudioOpen ||
+        aiDialogOpen
+      ) {
         return
       }
 
@@ -415,7 +465,13 @@ function SceneEditorWorkspace({
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [handleTogglePlay, pickerOpen])
+  }, [
+    aiDialogOpen,
+    captionStudioOpen,
+    handleTogglePlay,
+    pickerOpen,
+    projectPreviewOpen,
+  ])
 
   const clampPlayheadToDuration = useCallback((nextDurationMs: number) => {
     if (playheadRef.current <= nextDurationMs) {
@@ -475,6 +531,9 @@ function SceneEditorWorkspace({
         isEditableTarget(event.target) ||
         saving ||
         pickerOpen ||
+        captionStudioOpen ||
+        aiDialogOpen ||
+        projectPreviewOpen ||
         window.document.querySelector('[data-slot="dialog-content"]')
       ) {
         return
@@ -491,7 +550,15 @@ function SceneEditorWorkspace({
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [handleRedo, handleUndo, pickerOpen, saving])
+  }, [
+    aiDialogOpen,
+    captionStudioOpen,
+    handleRedo,
+    handleUndo,
+    pickerOpen,
+    projectPreviewOpen,
+    saving,
+  ])
 
   function handleSeek(nextMs: number) {
     const clampedMs = clamp(nextMs, 0, sceneDurationMs)
@@ -548,6 +615,155 @@ function SceneEditorWorkspace({
       ],
     }))
     setSelectedId(element.id)
+  }
+
+  function handleAddCaption() {
+    const element = createCaptionElement({
+      projectId,
+      sceneId: scene.id,
+      sceneDurationMs,
+      startTimeMs: playheadRef.current,
+    })
+
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        { ...element, zIndex: previous.elements.length },
+      ],
+    }))
+    setSelectedId(element.id)
+  }
+
+  function handleCreateCaptionCues(cues: CaptionCueDraft[]) {
+    if (cues.length === 0) {
+      return
+    }
+
+    const created = cues.map((cue) =>
+      createCaptionElement({
+        projectId,
+        sceneId: scene.id,
+        sceneDurationMs,
+        text: cue.text,
+        startTimeMs: cue.startTimeMs,
+        endTimeMs: cue.endTimeMs,
+      })
+    )
+
+    commitChange((previous) => {
+      const baseIndex = previous.elements.length
+
+      return {
+        ...previous,
+        elements: [
+          ...previous.elements,
+          ...created.map((element, index) => ({
+            ...element,
+            zIndex: baseIndex + index,
+          })),
+        ],
+      }
+    })
+    setSelectedId(created[0]?.id ?? null)
+  }
+
+  async function handleApplyAiScene(
+    generated: AiGeneratedScene,
+    options: AiGenerationApplyOptions
+  ) {
+    const room = MAX_ELEMENTS - elements.length
+
+    if (room <= 0) {
+      throw new Error(
+        "This scene already has the maximum number of elements. Delete a layer and try again."
+      )
+    }
+
+    const narrationWindow = options.includeVoiceover
+      ? resolveAiNarrationWindow(generated, sceneDurationMs)
+      : null
+    const wantsVoiceover = Boolean(
+      narrationWindow && generated.narration.trim()
+    )
+    const elementRoom = room - (wantsVoiceover ? 1 : 0)
+
+    if (elementRoom <= 0) {
+      throw new Error(
+        "This scene has room for one more layer, and the generated voiceover needs it. Delete a layer and try again."
+      )
+    }
+
+    const created = buildAiSceneElements({
+      projectId,
+      sceneId: scene.id,
+      sceneDurationMs,
+      scene: generated,
+      backgroundColor,
+    }).slice(0, elementRoom)
+
+    if (created.length === 0) {
+      throw new Error("The generated draft did not contain any usable elements.")
+    }
+
+    let voiceoverAsset: Asset | null = null
+    let audioElement: SceneElement | null = null
+
+    if (wantsVoiceover && narrationWindow) {
+      const result = await createAiVoiceoverAsset({
+        projectId,
+        text: generated.narration,
+        durationSeconds: Math.max(
+          0.2,
+          (narrationWindow.endMs - narrationWindow.startMs) / 1000
+        ),
+        tone: options.tone,
+        name: `AI voiceover · ${scene.name}`,
+      })
+
+      voiceoverAsset = result.asset
+      audioElement = buildAiAudioElement({
+        projectId,
+        sceneId: scene.id,
+        scene: generated,
+        sceneDurationMs,
+        asset: result.asset,
+      })
+    }
+
+    try {
+      commitChange((previous) => {
+        const baseIndex = previous.elements.length
+        const appended = created.map((element, index) => ({
+          ...element,
+          zIndex: baseIndex + index,
+        }))
+
+        if (audioElement) {
+          appended.push({
+            ...audioElement,
+            zIndex: baseIndex + appended.length,
+          })
+        }
+
+        return {
+          ...previous,
+          elements: [...previous.elements, ...appended],
+        }
+      })
+    } catch (applyError) {
+      if (voiceoverAsset) {
+        await deleteAiVoiceoverAsset(voiceoverAsset)
+      }
+
+      throw applyError
+    }
+
+    if (voiceoverAsset) {
+      handleAssetUploaded(voiceoverAsset)
+    }
+
+    setSelectedId(created[0].id)
   }
 
   function handleAssetUploaded(uploaded: Asset) {
@@ -742,10 +958,14 @@ function SceneEditorWorkspace({
 
     if (
       elements.some(
-        (element) => element.type === "text" && !element.text.trim()
+        (element) =>
+          (element.type === "text" || element.type === "caption") &&
+          !element.text.trim()
       )
     ) {
-      setSaveError("Text elements cannot be empty. Add text or delete them.")
+      setSaveError(
+        "Text and caption elements cannot be empty. Add text or delete them."
+      )
       return false
     }
 
@@ -831,6 +1051,86 @@ function SceneEditorWorkspace({
 
     setPendingSceneId(null)
     navigateToScene(targetSceneId)
+  }
+
+  /**
+   * Builds the full-project preview document. The active scene comes from the
+   * live editor document so unsaved edits are previewed exactly as they look,
+   * while every other scene is read from Dexie. Nothing is written back, so
+   * starting a preview can never discard unsaved work.
+   */
+  async function loadProjectPreview() {
+    const session = projectPreviewSessionRef.current + 1
+    projectPreviewSessionRef.current = session
+
+    setIsPlaying(false)
+    setProjectPreviewOpen(true)
+    setProjectPreviewStatus("loading")
+    setProjectPreviewError(null)
+
+    try {
+      const orderedScenes = [...initialScenes]
+        .sort((first, second) => first.order - second.order)
+        .map((item) =>
+          item.id === scene.id
+            ? {
+                ...item,
+                duration: durationSeconds,
+                backgroundColor,
+                canvasWidth,
+                canvasHeight,
+              }
+            : item
+        )
+
+      const elementsByScene = await Promise.all(
+        orderedScenes.map((item) =>
+          item.id === scene.id
+            ? Promise.resolve(elements)
+            : getSceneElements(item.id)
+        )
+      )
+
+      if (session !== projectPreviewSessionRef.current) {
+        return
+      }
+
+      const prepared = orderedScenes.map<ProjectPreviewScene>((item, index) => {
+        const canvas = resolveSceneCanvasSize(item, project.videoRatio)
+
+        return {
+          id: item.id,
+          name: item.name,
+          order: item.order,
+          durationMs: resolveSceneDurationMs(item.duration),
+          canvasWidth: canvas.width,
+          canvasHeight: canvas.height,
+          backgroundColor: item.backgroundColor,
+          elements: normalizeLayerStack(elementsByScene[index]),
+        }
+      })
+
+      setProjectPreviewScenes(prepared)
+      setProjectPreviewStatus("ready")
+    } catch (error) {
+      if (session !== projectPreviewSessionRef.current) {
+        return
+      }
+
+      setProjectPreviewScenes([])
+      setProjectPreviewStatus("error")
+      setProjectPreviewError(
+        getErrorMessage(error, "Unable to load the project scenes for preview.")
+      )
+    }
+  }
+
+  function closeProjectPreview() {
+    projectPreviewSessionRef.current += 1
+    setProjectPreviewOpen(false)
+    setProjectPreviewStatus("loading")
+    setProjectPreviewError(null)
+    setProjectPreviewScenes([])
   }
 
   return (
@@ -953,6 +1253,42 @@ function SceneEditorWorkspace({
                 type="button"
                 variant="outline"
                 size="lg"
+                onClick={handleAddCaption}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Captions className="size-3.5 text-amber-600" />
+                Add Caption
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                onClick={() => {
+                  setIsPlaying(false)
+                  setCaptionStudioOpen(true)
+                }}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Captions className="size-3.5 text-indigo-600" />
+                Caption Studio
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                onClick={() => {
+                  setIsPlaying(false)
+                  setAiDialogOpen(true)
+                }}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Sparkles className="size-3.5 text-indigo-600" />
+                AI Draft
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
                 onClick={() => setPickerOpen(true)}
                 className="h-8 gap-1.5 px-3 text-xs"
               >
@@ -996,11 +1332,13 @@ function SceneEditorWorkspace({
               {selectedElement
                 ? selectedElement.type === "text"
                   ? "Text Properties"
-                  : selectedElement.type === "video"
-                    ? "Video Properties"
-                    : selectedElement.type === "audio"
-                      ? "Audio Properties"
-                      : "Image Properties"
+                  : selectedElement.type === "caption"
+                    ? "Caption Properties"
+                    : selectedElement.type === "video"
+                      ? "Video Properties"
+                      : selectedElement.type === "audio"
+                        ? "Audio Properties"
+                        : "Image Properties"
                 : "Scene Settings"}
             </h2>
             {selectedElement ? (
@@ -1064,6 +1402,9 @@ function SceneEditorWorkspace({
         currentSceneId={scene.id}
         isDirty={dirty}
         onTogglePlay={handleTogglePlay}
+        onOpenProjectPreview={() => {
+          void loadProjectPreview()
+        }}
         onSeek={handleSeek}
         onSceneDurationChange={handleSceneDurationChange}
         onSelect={setSelectedId}
@@ -1122,6 +1463,39 @@ function SceneEditorWorkspace({
         </DialogContent>
       </Dialog>
 
+      {aiDialogOpen ? (
+        <AiGenerationDialog
+          open={aiDialogOpen}
+          onOpenChange={setAiDialogOpen}
+          mode="scene"
+          sceneDurationSeconds={durationSeconds}
+          onApplyScene={handleApplyAiScene}
+        />
+      ) : null}
+
+      {captionStudioOpen ? (
+        <CaptionStudioDialog
+          open={captionStudioOpen}
+          onOpenChange={setCaptionStudioOpen}
+          sceneDurationMs={sceneDurationMs}
+          playheadMs={playheadMs}
+          captions={sceneCaptions}
+          onCreateCues={handleCreateCaptionCues}
+          onUpdateCaption={handleElementChange}
+          onDeleteCaption={handleDeleteElement}
+          onSelectCaption={(id) => {
+            setSelectedId(id)
+            const caption = sceneCaptions.find((item) => item.id === id)
+
+            if (caption) {
+              handleSeek(caption.startTimeMs ?? 0)
+            }
+          }}
+          onBeginEdit={beginFieldSession}
+          onEndEdit={endFieldSession}
+        />
+      ) : null}
+
       <SceneMediaPickerDialog
         open={pickerOpen}
         onOpenChange={setPickerOpen}
@@ -1131,6 +1505,21 @@ function SceneEditorWorkspace({
         onSelect={handleAddMediaAsset}
         onUploaded={handleAssetUploaded}
       />
+
+      {projectPreviewOpen ? (
+        <SceneProjectPreview
+          status={projectPreviewStatus}
+          error={projectPreviewError}
+          scenes={projectPreviewScenes}
+          assetsById={assetsById}
+          projectName={project.name}
+          isDirty={dirty}
+          onRetry={() => {
+            void loadProjectPreview()
+          }}
+          onClose={closeProjectPreview}
+        />
+      ) : null}
     </div>
   )
 }

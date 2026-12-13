@@ -1,7 +1,9 @@
 "use client"
 
 import { useState } from "react"
-import { Plus } from "lucide-react"
+import Link from "next/link"
+import { Plus, Sparkles } from "lucide-react"
+import { cn } from "cn"
 
 import { DeleteProjectDialog } from "@/components/dashboard/delete-project-dialog"
 import {
@@ -10,7 +12,7 @@ import {
 } from "@/components/dashboard/project-form-dialog"
 import { ProjectList } from "@/components/dashboard/project-list"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   createProject,
   deleteProject,
@@ -80,14 +82,26 @@ export function ProjectsView() {
             browser.
           </p>
         </div>
-        <Button
-          size="lg"
-          onClick={() => setCreateOpen(true)}
-          className="h-9 shrink-0 gap-1.5 px-3 shadow-sm shadow-indigo-600/20"
-        >
-          <Plus className="size-4" />
-          Create Project
-        </Button>
+        <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+          <Link
+            href="/dashboard/create"
+            className={cn(
+              buttonVariants({ variant: "outline", size: "lg" }),
+              "h-9 gap-1.5 px-3"
+            )}
+          >
+            <Sparkles className="size-4 text-indigo-600" />
+            Create with AI
+          </Link>
+          <Button
+            size="lg"
+            onClick={() => setCreateOpen(true)}
+            className="h-9 shrink-0 gap-1.5 px-3 shadow-sm shadow-indigo-600/20"
+          >
+            <Plus className="size-4" />
+            Create Project
+          </Button>
+        </div>
       </div>
 
       <ProjectList

@@ -8,10 +8,12 @@ import {
   FolderKanban,
   Images,
   Plus,
+  Sparkles,
   TriangleAlert,
 } from "lucide-react"
 import { cn } from "cn"
 
+import { AiGenerationDialog } from "@/components/dashboard/ai-generation-dialog"
 import { DeleteSceneDialog } from "@/components/dashboard/delete-scene-dialog"
 import {
   SceneFormDialog,
@@ -22,6 +24,9 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useProjectScenes } from "@/hooks/use-project-scenes"
+import type { AiGenerationApplyOptions } from "@/components/dashboard/ai-generation-form"
+import type { AiGeneratedPlan } from "@/lib/ai/ai-generation"
+import { applyAiPlanToProject } from "@/lib/ai/apply-ai-plan"
 import {
   createScene,
   deleteScene,
@@ -32,7 +37,10 @@ import {
 import type { Scene } from "@/lib/database/types"
 import { getErrorMessage } from "@/lib/errors"
 import { formatProjectDate } from "@/lib/project-meta"
-import { formatTotalDuration } from "@/lib/scene-meta"
+import {
+  DEFAULT_SCENE_DURATION,
+  formatTotalDuration,
+} from "@/lib/scene-meta"
 
 interface ScenesViewProps {
   projectId: string
@@ -86,6 +94,8 @@ export function ScenesView({ projectId }: ScenesViewProps) {
   const [deletingScene, setDeletingScene] = useState<Scene | null>(null)
   const [movingSceneId, setMovingSceneId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiNotice, setAiNotice] = useState<string | null>(null)
 
   const totalDuration = scenes.reduce(
     (sum, scene) => sum + scene.duration,
@@ -95,6 +105,30 @@ export function ScenesView({ projectId }: ScenesViewProps) {
   async function handleCreate(values: SceneFormValues) {
     await createScene({ projectId, ...values })
     await refresh()
+  }
+
+  async function handleApplyAiPlan(
+    plan: AiGeneratedPlan,
+    options: AiGenerationApplyOptions
+  ) {
+    const result = await applyAiPlanToProject(projectId, plan, {
+      includeVoiceover: options.includeVoiceover,
+      tone: options.tone,
+    })
+    await refresh()
+    setAiNotice(
+      `Added ${result.sceneIds.length} AI ${
+        result.sceneIds.length === 1 ? "scene" : "scenes"
+      } with ${result.elementCount} editable ${
+        result.elementCount === 1 ? "element" : "elements"
+      }${
+        result.voiceoverCount > 0
+          ? ` and ${result.voiceoverCount} ${
+              result.voiceoverCount === 1 ? "voiceover" : "voiceovers"
+            } (${result.voiceoverEngine === "remote" ? "remote TTS" : "local voice"})`
+          : ""
+      }. Open a scene to refine it.`
+    )
   }
 
   async function handleUpdate(values: SceneFormValues) {
@@ -198,6 +232,19 @@ export function ScenesView({ projectId }: ScenesViewProps) {
                 Media
               </Link>
               <Button
+                variant="outline"
+                size="lg"
+                onClick={() => {
+                  setAiNotice(null)
+                  setAiOpen(true)
+                }}
+                disabled={status !== "ready"}
+                className="h-9 shrink-0 gap-1.5 px-3"
+              >
+                <Sparkles className="size-4 text-indigo-600" />
+                AI Draft
+              </Button>
+              <Button
                 size="lg"
                 onClick={() => setCreateOpen(true)}
                 disabled={status !== "ready"}
@@ -216,6 +263,16 @@ export function ScenesView({ projectId }: ScenesViewProps) {
             >
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
               <span>{actionError}</span>
+            </div>
+          ) : null}
+
+          {aiNotice ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700"
+            >
+              <Sparkles className="mt-0.5 size-3.5 shrink-0" />
+              <span>{aiNotice}</span>
             </div>
           ) : null}
 
@@ -252,6 +309,16 @@ export function ScenesView({ projectId }: ScenesViewProps) {
         scene={deletingScene}
         onConfirm={handleDelete}
       />
+
+      {aiOpen ? (
+        <AiGenerationDialog
+          open={aiOpen}
+          onOpenChange={setAiOpen}
+          mode="project"
+          sceneDurationSeconds={DEFAULT_SCENE_DURATION}
+          onApplyPlan={handleApplyAiPlan}
+        />
+      ) : null}
     </div>
   )
 }

@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react"
 import {
+  Captions,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   Lock,
   Magnet,
   Minus,
+  MonitorPlay,
   Music2,
   Pause,
   Play,
@@ -29,6 +31,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { useVideoFilmstrip } from "@/hooks/use-video-filmstrip"
 import {
   KEYFRAME_SNAP_MS,
   MIN_CLIP_DURATION_MS,
@@ -42,6 +45,7 @@ import {
   upsertKeyframeAtTime,
 } from "@/lib/animation"
 import type { Asset, Scene, SceneElement } from "@/lib/database/types"
+import { resolveFilmstripFrameCount } from "@/lib/media/video-filmstrip"
 import {
   clamp,
   getSceneElementLabel,
@@ -63,6 +67,7 @@ interface SceneTimelineProps {
   currentSceneId: string
   isDirty: boolean
   onTogglePlay: () => void
+  onOpenProjectPreview: () => void
   onSeek: (timeMs: number) => void
   onSceneDurationChange: (seconds: number) => void
   onSelect: (id: string | null) => void
@@ -72,7 +77,7 @@ interface SceneTimelineProps {
   onSwitchScene: (sceneId: string) => void
 }
 
-type TimelineCategory = "video" | "image" | "text" | "audio"
+type TimelineCategory = "video" | "image" | "text" | "caption" | "audio"
 
 interface CategoryMeta {
   key: TimelineCategory
@@ -105,6 +110,13 @@ const CATEGORIES: CategoryMeta[] = [
     clipClass: "border-indigo-300 bg-indigo-100/80 text-indigo-900",
   },
   {
+    key: "caption",
+    label: "Captions",
+    icon: Captions,
+    iconClass: "bg-amber-50 text-amber-600",
+    clipClass: "border-amber-300 bg-amber-100/80 text-amber-900",
+  },
+  {
     key: "audio",
     label: "Audio",
     icon: Music2,
@@ -127,6 +139,21 @@ const ELEMENT_ROW_HEIGHT = 32
 
 const MIN_ZOOM = 1
 const MAX_ZOOM = 8
+
+/**
+ * Trim handles never take more than this share of a clip, so even a clip that
+ * is only a few milliseconds long keeps a draggable area in the middle.
+ */
+const TRIM_HANDLE_MAX_RATIO = 0.22
+const TRIM_HANDLE_STYLE = {
+  width: `min(0.5rem, ${TRIM_HANDLE_MAX_RATIO * 100}%)`,
+} as const
+
+/**
+ * A very short clip still needs a real hit area. The visual width may differ
+ * from the exact duration by a few pixels, but the timing math stays exact.
+ */
+const MIN_CLIP_HIT_WIDTH_PX = 16
 
 function pickRulerStepMs(durationMs: number, zoom: number): number {
   const visibleDuration = durationMs / Math.max(zoom, 1)
@@ -336,6 +363,7 @@ function ElementQuickControls({
 interface TimelineElementLaneProps {
   element: SceneElement
   label: string
+  videoAsset: Asset | null
   selected: boolean
   playheadMs: number
   sceneDurationMs: number
@@ -347,9 +375,39 @@ interface TimelineElementLaneProps {
   onEndGesture: () => void
 }
 
+function VideoClipFilmstrip({
+  asset,
+  frameCount,
+}: {
+  asset: Asset
+  frameCount: number
+}) {
+  const { status, frames } = useVideoFilmstrip(asset, frameCount)
+
+  if (status !== "ready" || frames.length === 0) {
+    return null
+  }
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-0 flex overflow-hidden rounded-[5px]"
+    >
+      {frames.map((frame, index) => (
+        <span
+          key={`${asset.id}-${index}`}
+          className="h-full min-w-0 flex-1 bg-slate-700 bg-cover bg-center"
+          style={{ backgroundImage: `url(${frame})` }}
+        />
+      ))}
+    </div>
+  )
+}
+
 function TimelineElementLane({
   element,
   label,
+  videoAsset,
   selected,
   playheadMs,
   sceneDurationMs,
@@ -372,6 +430,14 @@ function TimelineElementLane({
   const widthPercent =
     ((timing.endTimeMs - timing.startTimeMs) / sceneDurationMs) * 100
   const isAudio = element.type === "audio"
+  const isVideo = element.type === "video"
+  const locked = isElementLocked(element)
+  const filmstripFrameCount = isVideo
+    ? resolveFilmstripFrameCount(
+        timing.endTimeMs - timing.startTimeMs,
+        sceneDurationMs
+      )
+    : 0
 
   function beginClipDrag(
     event: React.PointerEvent<HTMLElement>,
@@ -384,13 +450,23 @@ function TimelineElementLane({
     event.stopPropagation()
     onSelect(element.id)
 
+    // Locked layers can still be inspected, but never retimed from the
+    // timeline. The quick controls stay available to unlock them.
+    if (isElementLocked(element)) {
+      return
+    }
+
     const lane = laneRef.current
     if (!lane) {
       return
     }
 
     const rect = lane.getBoundingClientRect()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Capture is an optimization. Dragging still works without it.
+    }
     onBeginGesture()
     setClipDrag({
       pointerId: event.pointerId,
@@ -474,13 +550,21 @@ function TimelineElementLane({
     onSelect(element.id)
     onSeek(originTimeMs)
 
+    if (isElementLocked(element)) {
+      return
+    }
+
     const lane = laneRef.current
     if (!lane) {
       return
     }
 
     const rect = lane.getBoundingClientRect()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Capture is an optional enhancement for keys created without it.
+    }
     onBeginGesture()
     setKfDrag({
       pointerId: event.pointerId,
@@ -541,22 +625,32 @@ function TimelineElementLane({
         selected ? "bg-indigo-50/45" : "hover:bg-muted/20"
       )}
     >
-      <div className="absolute inset-y-1 flex min-w-0">
+      <div className="absolute inset-x-0 inset-y-1">
         <div
           onPointerDown={(event) => beginClipDrag(event, "move")}
           onPointerMove={moveClipDrag}
           onPointerUp={endClipDrag}
           onPointerCancel={endClipDrag}
           className={cn(
-            "absolute inset-y-0 flex cursor-grab items-center rounded-md border px-2 text-[10px] font-medium select-none active:cursor-grabbing",
+            "absolute inset-y-0 flex touch-none items-center rounded-md border px-2 text-[10px] font-medium select-none",
+            locked
+              ? "cursor-not-allowed"
+              : "cursor-grab active:cursor-grabbing",
             getElementClipClass(element.type),
             selected && "ring-2 ring-indigo-500/70"
           )}
           style={{
             left: `${startPercent}%`,
             width: `${Math.max(widthPercent, 1.5)}%`,
+            minWidth: MIN_CLIP_HIT_WIDTH_PX,
           }}
         >
+          {isVideo && videoAsset ? (
+            <VideoClipFilmstrip
+              asset={videoAsset}
+              frameCount={filmstripFrameCount}
+            />
+          ) : null}
           <span
             role="presentation"
             aria-label="Trim start"
@@ -564,9 +658,18 @@ function TimelineElementLane({
             onPointerMove={moveClipDrag}
             onPointerUp={endClipDrag}
             onPointerCancel={endClipDrag}
-            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize rounded-l-md hover:bg-black/10"
+            style={TRIM_HANDLE_STYLE}
+            className="absolute inset-y-0 left-0 z-[3] touch-none cursor-ew-resize rounded-l-md hover:bg-black/10"
           />
-          <span className="truncate px-1">{label}</span>
+          <span
+            className={cn(
+              "relative z-[2] truncate px-1",
+              isVideo &&
+                "min-w-0 rounded-sm bg-slate-950/65 px-1.5 py-0.5 text-[9px] font-semibold text-white shadow-sm"
+            )}
+          >
+            {label}
+          </span>
           <span
             role="presentation"
             aria-label="Trim end"
@@ -574,11 +677,12 @@ function TimelineElementLane({
             onPointerMove={moveClipDrag}
             onPointerUp={endClipDrag}
             onPointerCancel={endClipDrag}
-            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize rounded-r-md hover:bg-black/10"
+            style={TRIM_HANDLE_STYLE}
+            className="absolute inset-y-0 right-0 z-[3] touch-none cursor-ew-resize rounded-r-md hover:bg-black/10"
           />
         </div>
 
-        {isAudio
+        {isAudio || element.type === "caption"
           ? null
           : keyframes.map((keyframe) => {
               const leftPercent = (keyframe.timeMs / sceneDurationMs) * 100
@@ -622,6 +726,7 @@ export function SceneTimeline({
   currentSceneId,
   isDirty,
   onTogglePlay,
+  onOpenProjectPreview,
   onSeek,
   onSceneDurationChange,
   onSelect,
@@ -697,6 +802,7 @@ export function SceneTimeline({
       video: [],
       image: [],
       text: [],
+      caption: [],
       audio: [],
     }
 
@@ -848,7 +954,11 @@ export function SceneTimeline({
   }
 
   function handleQuickAddKeyframe() {
-    if (!selectedElement || selectedElement.type === "audio") {
+    if (
+      !selectedElement ||
+      selectedElement.type === "audio" ||
+      selectedElement.type === "caption"
+    ) {
       return
     }
 
@@ -877,7 +987,9 @@ export function SceneTimeline({
     100
   )
   const canAddKeyframe =
-    selectedElement !== null && selectedElement.type !== "audio"
+    selectedElement !== null &&
+    selectedElement.type !== "audio" &&
+    selectedElement.type !== "caption"
 
   function handleZoomChange(next: number) {
     setZoom(clamp(Math.round(next), MIN_ZOOM, MAX_ZOOM))
@@ -931,6 +1043,18 @@ export function SceneTimeline({
             title="Step forward 100ms"
           >
             <ChevronRight className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={onOpenProjectPreview}
+            aria-label="Open full project preview"
+            title="Play every scene in project order"
+            className="h-8 gap-1.5 px-2.5 text-xs"
+          >
+            <MonitorPlay className="size-3.5 text-indigo-600" />
+            Preview project
           </Button>
           <span
             data-testid="timeline-playhead-readout"
@@ -1361,6 +1485,11 @@ export function SceneTimeline({
                   key={row.element.id}
                   element={row.element}
                   label={getSceneElementLabel(row.element, assetsById)}
+                  videoAsset={
+                    row.element.type === "video"
+                      ? assetsById.get(row.element.assetId) ?? null
+                      : null
+                  }
                   selected={row.element.id === selectedId}
                   playheadMs={playheadMs}
                   sceneDurationMs={sceneDurationMs}
@@ -1388,7 +1517,8 @@ export function SceneTimeline({
 
       {elements.length === 0 ? (
         <div className="border-t border-border/70 px-4 py-3 text-center text-[11px] text-muted-foreground">
-          Add text, an image, a video, or audio above to create timeline tracks.
+          Add text, captions, an image, a video, or audio above to create
+          timeline tracks.
         </div>
       ) : null}
     </Card>

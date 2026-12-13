@@ -13,6 +13,10 @@ import {
   sortKeyframes,
 } from "../animation"
 import { mediaFileExists } from "../media/opfs-storage"
+import {
+  isCaptionAnimationStyle,
+  isCaptionTextAlign,
+} from "../captions"
 import { createAudioElement, createImageElement, createVideoElement, normalizeLayerStack } from "../scene-editor"
 import {
   MAX_CANVAS_SIZE,
@@ -33,7 +37,7 @@ import type {
 
 const hexColorPattern = /^#[0-9a-f]{6}$/i
 const allowedFontWeights = new Set([400, 500, 600, 700])
-const MAX_ELEMENTS = 100
+export const MAX_ELEMENTS = 100
 const MAX_TEXT_LENGTH = 2000
 
 export interface SaveSceneEditorInput {
@@ -298,6 +302,79 @@ function normalizeElement(
       fontSize,
       fontWeight: element.fontWeight,
       color,
+    }
+  }
+
+  if (element.type === "caption") {
+    const text = element.text.trim()
+
+    if (!text) {
+      throw new Error("Caption cues cannot be empty.")
+    }
+
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw new Error(
+        `Caption cues must be ${MAX_TEXT_LENGTH} characters or fewer.`
+      )
+    }
+
+    const fontSize = requireNumber(element.fontSize, "Caption font size")
+
+    if (fontSize <= 0 || fontSize > 0.5) {
+      throw new Error("Caption font size must be a fraction of the canvas width.")
+    }
+
+    if (!allowedFontWeights.has(element.fontWeight)) {
+      throw new Error("Unsupported caption font weight.")
+    }
+
+    const fontFamily = element.fontFamily.trim()
+
+    if (!fontFamily || fontFamily.length > 160) {
+      throw new Error("Caption font family is invalid.")
+    }
+
+    const color = element.color.trim().toLowerCase()
+    const backgroundColor = element.backgroundColor.trim().toLowerCase()
+    const highlightColor = element.highlightColor.trim().toLowerCase()
+
+    if (!hexColorPattern.test(color)) {
+      throw new Error("Caption text color must be a hex value like #ffffff.")
+    }
+
+    if (!hexColorPattern.test(backgroundColor)) {
+      throw new Error(
+        "Caption background color must be a hex value like #0f172a."
+      )
+    }
+
+    if (!hexColorPattern.test(highlightColor)) {
+      throw new Error(
+        "Caption highlight color must be a hex value like #facc15."
+      )
+    }
+
+    if (!isCaptionAnimationStyle(element.animationStyle)) {
+      throw new Error("Unsupported caption animation style.")
+    }
+
+    if (!isCaptionTextAlign(element.textAlign)) {
+      throw new Error("Unsupported caption text alignment.")
+    }
+
+    return {
+      ...base,
+      type: "caption",
+      text,
+      fontSize,
+      fontWeight: element.fontWeight,
+      fontFamily,
+      color,
+      backgroundColor,
+      highlightColor,
+      backgroundEnabled: element.backgroundEnabled !== false,
+      textAlign: element.textAlign,
+      animationStyle: element.animationStyle,
     }
   }
 

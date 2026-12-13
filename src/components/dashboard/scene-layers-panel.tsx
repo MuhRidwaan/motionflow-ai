@@ -3,6 +3,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  Captions,
   ChevronsDown,
   ChevronsUp,
   Eye,
@@ -132,7 +133,8 @@ export function SceneLayersPanel({
           </span>
           <p className="text-xs font-medium text-foreground">No layers yet</p>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Add text, an image, a video, or audio to start building this scene.
+            Add text, a caption, an image, a video, or audio to start building
+            this scene.
           </p>
         </div>
       ) : (
@@ -165,16 +167,20 @@ export function SceneLayersPanel({
                         "flex size-6 shrink-0 items-center justify-center rounded-md",
                         element.type === "text"
                           ? "bg-indigo-50 text-indigo-600"
-                          : element.type === "video"
-                            ? "bg-sky-50 text-sky-600"
-                            : element.type === "audio"
-                              ? "bg-violet-50 text-violet-600"
-                              : "bg-emerald-50 text-emerald-600",
+                          : element.type === "caption"
+                            ? "bg-amber-50 text-amber-600"
+                            : element.type === "video"
+                              ? "bg-sky-50 text-sky-600"
+                              : element.type === "audio"
+                                ? "bg-violet-50 text-violet-600"
+                                : "bg-emerald-50 text-emerald-600",
                         !visible && "opacity-50"
                       )}
                     >
                       {element.type === "text" ? (
                         <Type className="size-3.5" />
+                      ) : element.type === "caption" ? (
+                        <Captions className="size-3.5" />
                       ) : element.type === "video" ? (
                         <VideoIcon className="size-3.5" />
                       ) : element.type === "audio" ? (
@@ -197,11 +203,13 @@ export function SceneLayersPanel({
                       <span className="block text-[10px] text-muted-foreground">
                         {element.type === "text"
                           ? "Text"
-                          : element.type === "video"
-                            ? "Video"
-                            : element.type === "audio"
-                              ? "Audio"
-                              : "Image"}
+                          : element.type === "caption"
+                            ? "Caption"
+                            : element.type === "video"
+                              ? "Video"
+                              : element.type === "audio"
+                                ? "Audio"
+                                : "Image"}
                         {!visible ? " · Hidden" : ""}
                         {locked ? " · Locked" : ""}
                       </span>

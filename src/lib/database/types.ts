@@ -46,7 +46,20 @@ export interface Asset {
   updatedAt: Date;
 }
 
-export type SceneElementType = "text" | "image" | "video" | "audio";
+export type SceneElementType =
+  | "text"
+  | "caption"
+  | "image"
+  | "video"
+  | "audio";
+
+export type CaptionAnimationStyle =
+  | "pop-up"
+  | "karaoke"
+  | "highlight"
+  | "word-by-word";
+
+export type CaptionTextAlign = "left" | "center" | "right";
 
 export interface SceneElementKeyframe {
   id: string;
@@ -102,6 +115,27 @@ export interface SceneTextElement extends SceneElementBase {
   color: string;
 }
 
+/**
+ * A caption cue is a text layer specialized for subtitles. It stores no media
+ * blobs and no per-word timings; word timing is derived deterministically from
+ * the cue window so existing data stays small and compatible.
+ */
+export interface SceneCaptionElement extends SceneElementBase {
+  type: "caption";
+  text: string;
+  /** Fraction of the canvas width, matching the text element convention. */
+  fontSize: number;
+  fontWeight: number;
+  /** CSS font-family stack. */
+  fontFamily: string;
+  color: string;
+  backgroundColor: string;
+  highlightColor: string;
+  backgroundEnabled: boolean;
+  textAlign: CaptionTextAlign;
+  animationStyle: CaptionAnimationStyle;
+}
+
 export interface SceneImageElement extends SceneElementBase {
   type: "image";
   assetId: string;
@@ -145,6 +179,7 @@ export interface SceneAudioElement extends SceneElementBase {
 
 export type SceneElement =
   | SceneTextElement
+  | SceneCaptionElement
   | SceneImageElement
   | SceneVideoElement
   | SceneAudioElement;

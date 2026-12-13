@@ -132,7 +132,15 @@ async function collectAssetUsage(
   const sceneIdsByAsset = new Map<string, Set<string>>()
 
   for (const element of elements) {
-    if (element.type === "text" || !requestedIds.has(element.assetId)) {
+    if (
+      element.type !== "image" &&
+      element.type !== "video" &&
+      element.type !== "audio"
+    ) {
+      continue
+    }
+
+    if (!requestedIds.has(element.assetId)) {
       continue
     }
 

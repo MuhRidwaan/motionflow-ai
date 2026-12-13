@@ -1,7 +1,6 @@
 import type { Metadata } from "next"
-import { Settings2 } from "lucide-react"
 
-import { PagePlaceholder } from "@/components/dashboard/page-placeholder"
+import { AiProviderSettings } from "@/components/dashboard/ai-provider-settings"
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -9,10 +8,18 @@ export const metadata: Metadata = {
 
 export default function SettingsPage() {
   return (
-    <PagePlaceholder
-      title="Settings"
-      description="Manage your profile, workspace preferences, branding, and default render options."
-      icon={Settings2}
-    />
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          Settings
+        </h1>
+        <p className="mt-1.5 max-w-2xl text-sm text-muted-foreground">
+          Manage the AI engines used by the generator, switch between free
+          providers, and keep a few keys ready for when a quota runs out.
+        </p>
+      </div>
+
+      <AiProviderSettings />
+    </div>
   )
 }
