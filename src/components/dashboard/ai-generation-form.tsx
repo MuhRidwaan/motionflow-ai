@@ -1,13 +1,15 @@
 "use client"
 
 import { useState } from "react"
-import { Check, LoaderCircle, Mic2, Sparkles, TriangleAlert } from "lucide-react"
+import { Check, ClipboardPaste, LoaderCircle, Mic2, Smile, Sparkles, TriangleAlert } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import type { VideoRatio } from "@/lib/database/types"
+import { ANIMATION_PRESETS, type AnimationPresetId } from "@/lib/animation"
+import { CHARACTER_CAST, getCharacterDefinition } from "@/lib/characters"
+import type { CharacterId, VideoRatio } from "@/lib/database/types"
 import {
   AI_GENERATION_DEFAULT_DURATION_SECONDS,
   AI_GENERATION_MAX_SCENES,
@@ -18,6 +20,10 @@ import {
   type AiGeneratedScene,
   type AiGenerationTone,
 } from "@/lib/ai/ai-generation"
+import {
+  composePlanFromPastedText,
+  PASTE_COMPOSER_MAX_TEXT_CHARS,
+} from "@/lib/ai/paste-composer"
 import { getAiVoiceEngineLabel } from "@/lib/ai/voiceover"
 import { getErrorMessage } from "@/lib/errors"
 import { useAiPlanEngineStatus } from "@/hooks/use-ai-plan-engine"
@@ -25,6 +31,8 @@ import { videoRatioOptions } from "@/lib/project-meta"
 import { formatSceneDuration } from "@/lib/scene-meta"
 
 export type AiGenerationMode = "scene" | "project" | "new-project"
+
+export type AiInputMode = "prompt" | "paste"
 
 export interface AiGenerationApplyOptions {
   includeVoiceover: boolean
@@ -77,9 +85,13 @@ export function AiGenerationForm({
 }: AiGenerationFormProps) {
   const isSceneMode = mode === "scene"
   const isNewProject = mode === "new-project"
+  const [inputMode, setInputMode] = useState<AiInputMode>("prompt")
   const [prompt, setPrompt] = useState("")
+  const [pastedText, setPastedText] = useState("")
   const [tone, setTone] = useState<AiGenerationTone>("clear")
   const [sceneCount, setSceneCount] = useState(isSceneMode ? 1 : 3)
+  const [sceneCountAuto, setSceneCountAuto] = useState(true)
+  const [durationAuto, setDurationAuto] = useState(true)
   const [durationInput, setDurationInput] = useState(
     String(
       isSceneMode
@@ -89,6 +101,11 @@ export function AiGenerationForm({
   )
   const [includeCaptions, setIncludeCaptions] = useState(true)
   const [includeVoiceover, setIncludeVoiceover] = useState(!isSceneMode)
+  const [includeCharacter, setIncludeCharacter] = useState(true)
+  const [characterId, setCharacterId] = useState<"auto" | CharacterId>("auto")
+  const [titleAnimation, setTitleAnimation] = useState<
+    "auto" | AnimationPresetId
+  >("auto")
   const [projectName, setProjectName] = useState("")
   const [videoRatio, setVideoRatio] = useState<VideoRatio>("16:9")
   const [plan, setPlan] = useState<AiGeneratedPlan | null>(null)
@@ -107,6 +124,38 @@ export function AiGenerationForm({
     setError(null)
 
     try {
+      if (inputMode === "paste") {
+        const plan = composePlanFromPastedText({
+          text: pastedText,
+          sceneCount: sceneCountAuto ? undefined : sceneCount,
+          sceneDurationSeconds: durationAuto
+            ? undefined
+            : normalizeDurationInput(
+                durationInput,
+                AI_GENERATION_DEFAULT_DURATION_SECONDS
+              ),
+          includeCaptions,
+          includeVoiceover,
+          includeCharacter,
+          characterId,
+          titleAnimation,
+          tone,
+        })
+
+        setPlan(plan)
+        setEngine("local")
+        setNotice(
+          "Composed locally from your pasted text. No AI service or tokens were used."
+        )
+        setStatus("ready")
+
+        if (isNewProject && !projectName.trim()) {
+          setProjectName(plan.title.slice(0, 80))
+        }
+
+        return
+      }
+
       const result = await generateAiPlan({
         prompt,
         tone,
@@ -119,6 +168,9 @@ export function AiGenerationForm({
             ),
         includeCaptions,
         includeVoiceover,
+        includeCharacter,
+        characterId,
+        titleAnimation,
       })
 
       setPlan(result.plan)
@@ -204,29 +256,88 @@ export function AiGenerationForm({
     <div className={className}>
       <div className="space-y-4">
         <section className="space-y-2.5">
-          <label
-            htmlFor="ai-generation-prompt"
-            className="text-xs font-semibold text-foreground"
-          >
-            Idea or prompt
-          </label>
-          <Textarea
-            id="ai-generation-prompt"
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            rows={4}
-            maxLength={2000}
-            autoFocus={autoFocus}
-            placeholder="Example: a 20-second explainer about why morning routines help you focus"
-            className="min-h-20 text-xs"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            {engineStatus?.configured
-              ? `${getAiGenerationEngineLabel(
-                  engineStatus
-                )}. The plan is generated on the server and validated before it can be applied.`
-              : "Local draft engine (offline). Add OPENROUTER_API_KEY on the server to enable the LLM planner."}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Input
+            </span>
+            <Button
+              type="button"
+              variant={inputMode === "prompt" ? "default" : "outline"}
+              size="sm"
+              aria-pressed={inputMode === "prompt"}
+              onClick={() => setInputMode("prompt")}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <Sparkles className="size-3" />
+              Prompt
+            </Button>
+            <Button
+              type="button"
+              variant={inputMode === "paste" ? "default" : "outline"}
+              size="sm"
+              aria-pressed={inputMode === "paste"}
+              onClick={() => setInputMode("paste")}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <ClipboardPaste className="size-3" />
+              Paste text
+            </Button>
+            {inputMode === "paste" ? (
+              <Badge variant="outline">No tokens used</Badge>
+            ) : null}
+          </div>
+
+          {inputMode === "prompt" ? (
+            <>
+              <label
+                htmlFor="ai-generation-prompt"
+                className="text-xs font-semibold text-foreground"
+              >
+                Idea or prompt
+              </label>
+              <Textarea
+                id="ai-generation-prompt"
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                rows={4}
+                maxLength={2000}
+                autoFocus={autoFocus}
+                placeholder="Example: a 20-second explainer about why morning routines help you focus"
+                className="min-h-20 text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {engineStatus?.configured
+                  ? `${getAiGenerationEngineLabel(
+                      engineStatus
+                    )}. The plan is generated on the server and validated before it can be applied.`
+                  : "Local draft engine (offline). Add OPENROUTER_API_KEY on the server to enable the LLM planner."}
+              </p>
+            </>
+          ) : (
+            <>
+              <label
+                htmlFor="ai-generation-pasted-text"
+                className="text-xs font-semibold text-foreground"
+              >
+                Paste your idea, script, or article
+              </label>
+              <Textarea
+                id="ai-generation-pasted-text"
+                value={pastedText}
+                onChange={(event) => setPastedText(event.target.value)}
+                rows={10}
+                maxLength={PASTE_COMPOSER_MAX_TEXT_CHARS}
+                autoFocus={autoFocus}
+                placeholder="Paste a story, script, or article. It is split into sequential scenes automatically — speaker labels and [tags] are removed, and the original text is kept as the narration."
+                className="min-h-40 text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Composed entirely in your browser. The text is split into
+                scenes in order, nothing is sent to a server, and no tokens
+                are used. Scene duration is estimated from the reading pace.
+              </p>
+            </>
+          )}
         </section>
 
         {isNewProject ? (
@@ -315,26 +426,47 @@ export function AiGenerationForm({
                 >
                   Scenes
                 </label>
-                <Input
-                  id="ai-generation-scene-count"
-                  type="number"
-                  min={1}
-                  max={AI_GENERATION_MAX_SCENES}
-                  step={1}
-                  value={sceneCount}
-                  onChange={(event) =>
-                    setSceneCount(
-                      Math.min(
-                        AI_GENERATION_MAX_SCENES,
-                        Math.max(
-                          1,
-                          Math.round(Number(event.target.value) || 1)
+                {inputMode === "paste" && sceneCountAuto ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSceneCountAuto(false)}
+                    className="h-8 w-full gap-1.5 text-xs"
+                  >
+                    Auto · from text length
+                  </Button>
+                ) : (
+                  <Input
+                    id="ai-generation-scene-count"
+                    type="number"
+                    min={1}
+                    max={AI_GENERATION_MAX_SCENES}
+                    step={1}
+                    value={sceneCount}
+                    onChange={(event) =>
+                      setSceneCount(
+                        Math.min(
+                          AI_GENERATION_MAX_SCENES,
+                          Math.max(
+                            1,
+                            Math.round(Number(event.target.value) || 1)
+                          )
                         )
                       )
-                    )
-                  }
-                  className="h-8 text-xs"
-                />
+                    }
+                    className="h-8 text-xs"
+                  />
+                )}
+                {inputMode === "paste" && !sceneCountAuto ? (
+                  <button
+                    type="button"
+                    onClick={() => setSceneCountAuto(true)}
+                    className="text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+                  >
+                    Back to auto
+                  </button>
+                ) : null}
               </div>
               <div className="space-y-1">
                 <label
@@ -343,26 +475,47 @@ export function AiGenerationForm({
                 >
                   Seconds per scene
                 </label>
-                <Input
-                  id="ai-generation-duration"
-                  type="number"
-                  min={1}
-                  max={60}
-                  step={0.5}
-                  value={durationInput}
-                  onChange={(event) => setDurationInput(event.target.value)}
-                  onBlur={() =>
-                    setDurationInput(
-                      String(
-                        normalizeDurationInput(
-                          durationInput,
-                          AI_GENERATION_DEFAULT_DURATION_SECONDS
+                {inputMode === "paste" && durationAuto ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDurationAuto(false)}
+                    className="h-8 w-full gap-1.5 text-xs"
+                  >
+                    Auto · reading pace
+                  </Button>
+                ) : (
+                  <Input
+                    id="ai-generation-duration"
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={0.5}
+                    value={durationInput}
+                    onChange={(event) => setDurationInput(event.target.value)}
+                    onBlur={() =>
+                      setDurationInput(
+                        String(
+                          normalizeDurationInput(
+                            durationInput,
+                            AI_GENERATION_DEFAULT_DURATION_SECONDS
+                          )
                         )
                       )
-                    )
-                  }
-                  className="h-8 text-xs"
-                />
+                    }
+                    className="h-8 text-xs"
+                  />
+                )}
+                {inputMode === "paste" && !durationAuto ? (
+                  <button
+                    type="button"
+                    onClick={() => setDurationAuto(true)}
+                    className="text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+                  >
+                    Back to auto
+                  </button>
+                ) : null}
               </div>
             </>
           )}
@@ -391,11 +544,79 @@ export function AiGenerationForm({
               <Mic2 className="size-3.5" />
               {includeVoiceover ? "Voiceover: on" : "Voiceover: off"}
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={includeCharacter}
+              onClick={() => setIncludeCharacter((value) => !value)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Smile className="size-3.5 text-rose-600" />
+              {includeCharacter ? "Character: on" : "Character: off"}
+            </Button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {includeCharacter ? (
+              <div className="space-y-1">
+                <label
+                  htmlFor="ai-generation-character"
+                  className="text-[11px] font-medium text-muted-foreground"
+                >
+                  Character cast
+                </label>
+                <select
+                  id="ai-generation-character"
+                  value={characterId}
+                  onChange={(event) =>
+                    setCharacterId(event.target.value as "auto" | CharacterId)
+                  }
+                  className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+                >
+                  <option value="auto">Auto · match topic</option>
+                  {CHARACTER_CAST.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} · {item.role}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+            <div className="space-y-1">
+              <label
+                htmlFor="ai-generation-title-motion"
+                className="text-[11px] font-medium text-muted-foreground"
+              >
+                Title animation
+              </label>
+              <select
+                id="ai-generation-title-motion"
+                value={titleAnimation}
+                onChange={(event) =>
+                  setTitleAnimation(
+                    event.target.value as "auto" | AnimationPresetId
+                  )
+                }
+                className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+              >
+                <option value="auto">Auto · match tone</option>
+                {ANIMATION_PRESETS.filter((item) => item.value !== "none").map(
+                  (preset) => (
+                    <option key={preset.value} value={preset.value}>
+                      {preset.label}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
           </div>
           <p className="text-[11px] text-muted-foreground">
             {includeCaptions
               ? "Narration becomes editable caption cues."
               : "Narration becomes editable text layers instead."}{" "}
+            {includeCharacter
+              ? "Includes an animated stickman/cartoon character with matching pose, expression, and keyframe motion."
+              : "No character layer is added."}{" "}
             {includeVoiceover
               ? `Each scene gets a narration audio layer. ${getAiVoiceEngineLabel()}.`
               : "No audio is generated for this draft."}
@@ -407,7 +628,12 @@ export function AiGenerationForm({
             type="button"
             size="sm"
             onClick={handleGenerate}
-            disabled={busy || prompt.trim().length < 3}
+            disabled={
+              busy ||
+              (inputMode === "paste"
+                ? pastedText.trim().length < 40
+                : prompt.trim().length < 3)
+            }
             className="h-8 gap-1.5 text-xs"
           >
             {generating ? (
@@ -433,7 +659,11 @@ export function AiGenerationForm({
           ) : null}
           {engine ? (
             <Badge variant={engine === "remote" ? "indigo" : "outline"}>
-              {engine === "remote" ? "Remote AI" : "Local fallback"}
+              {engine === "remote"
+                ? "Remote AI"
+                : inputMode === "paste"
+                  ? "Composed from pasted text"
+                  : "Local fallback"}
             </Badge>
           ) : null}
         </div>
@@ -476,9 +706,23 @@ export function AiGenerationForm({
                   </p>
                   <span className="text-[10px] text-muted-foreground">
                     {formatSceneDuration(scene.durationSeconds)} ·{" "}
-                    {scene.elements.length} elements
+                    {scene.elements.length + (scene.character ? 1 : 0)} elements
+                    {scene.titleAnimation && scene.titleAnimation !== "none"
+                      ? ` · ${scene.titleAnimation}`
+                      : ""}
                   </span>
                 </div>
+                {scene.character ? (
+                  <p className="mt-1 flex items-center gap-1.5 text-[10px] font-medium text-rose-700">
+                    <Smile className="size-3 shrink-0" />
+                    {getCharacterDefinition(scene.character.characterId).name} ·{" "}
+                    pose {scene.character.pose} · ekspresi{" "}
+                    {scene.character.expression}
+                    {scene.character.effect !== "none"
+                      ? ` · efek ${scene.character.effect}`
+                      : ""}
+                  </p>
+                ) : null}
                 <ul className="mt-1.5 space-y-1">
                   {scene.elements.slice(0, 4).map((element, elementIndex) => (
                     <li

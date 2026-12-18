@@ -1,11 +1,31 @@
 import {
   AI_GENERATION_MAX_ELEMENTS_PER_SCENE,
   AI_GENERATION_MAX_SCENES,
+  AI_SCENE_PALETTE,
+  aiGeneratedCharacterSchema,
   aiGeneratedPlanSchema,
   aiGenerationRequestSchema,
+  buildAiCharacterForScene,
   detectPromptLanguage,
+  resolveAiCameraMotionForScene,
+  resolvePrimaryCharacterId,
+  resolveTitleAnimationForTone,
   type AiGeneratedPlan,
 } from "@/lib/ai/ai-generation"
+import { isAnimationPresetId } from "@/lib/animation"
+import {
+  DEFAULT_BACKGROUND_OVERLAY,
+  MAX_BACKGROUND_OVERLAY,
+  isSceneBackgroundPresetId,
+  isSceneCameraMotion,
+} from "@/lib/scene-backgrounds"
+import {
+  isCharacterEffect,
+  isCharacterExpression,
+  isCharacterFacing,
+  isCharacterId,
+  isCharacterPose,
+} from "@/lib/characters"
 import {
   AI_PROVIDER_DEFINITIONS,
   getProviderDefinition,
@@ -131,8 +151,10 @@ function buildSystemPrompt(): string {
     "5. Each scene has exactly one title text element (placement \"title\") at the start, plus 2 to 4 caption elements (type \"caption\", placement \"caption\") when captions are enabled. When captions are disabled, use text elements with placement \"subtitle\" instead.",
     "6. All element times are seconds relative to the scene, startSeconds >= 0, endSeconds <= the scene durationSeconds, every element visible for at least 0.2 seconds, captions sequential without overlap.",
     "7. narration is the spoken line for the scene, at most 240 characters. narrationStartSeconds and narrationEndSeconds must sit inside the scene and cover at least 0.5 seconds.",
-    "8. backgroundColor must be a 6-digit hex color like \"#0f172a\".",
-    `9. At most ${AI_GENERATION_MAX_SCENES} scenes and at most ${AI_GENERATION_MAX_ELEMENTS_PER_SCENE} elements per scene.`,
+    "8. backgroundColor must be a 6-digit hex color like \"#0f172a\". Also include backgroundPresetId chosen from \"midnight\", \"aurora\", \"sunset\", \"ocean\", \"forest\", \"twilight\", \"candy\", \"grid\", \"dots\", \"waves\", \"city\", \"classroom\", \"space\" so the scene has a real backdrop. Dark presets (midnight, aurora, sunset, ocean, forest, twilight, grid, dots, waves, city, space) keep light text readable.",
+    "9. Include titleAnimation (one of \"none\", \"pop-bounce\", \"slide-up\", \"slide-left\", \"slide-right\", \"zoom-in\", \"zoom-out\", \"zoom-in-out\", \"pan-left\", \"pan-right\", \"float\", \"fade\") so the scene title enters and exits with motion. Also include cameraMotion (one of \"none\", \"zoom-in\", \"zoom-out\", \"pan-left\", \"pan-right\", \"ken-burns\") for a slow whole-frame camera move.",
+    "10. When Character is enabled, include a character object with characterId (raka, nadia, ridwan, bimo, dimas, sari, tika, ayah, ibu, guru, bu_guru, kakek, adik, fatih, fatih_kid, fatih_old, baby, murad, ulama, vizier, janissary, janissary_2, sailor, guard), pose (diam, lambai, tunjuk, tunjuk_atas, ide, jempol, sorak, mikir, kaget, sedih, marah, jalan, lari, duduk), expression (senang, tenang, tertawa, kaget, marah, mikir, sedih, malu, semangat, panik, bangga, jahil, cemas, terpana), facing (front, left, right), effect (none, tanda_seru, tanya, bohlam, hati, kilau, zzz, keringat, bintang, not), animation (one of the titleAnimation values, e.g. \"zoom-in-out\", \"float\", \"pan-left\", \"zoom-out\", \"pop-bounce\"), and talking (boolean).",
+    `11. At most ${AI_GENERATION_MAX_SCENES} scenes and at most ${AI_GENERATION_MAX_ELEMENTS_PER_SCENE} elements per scene.`,
     "",
     "JSON shape:",
     JSON.stringify(
@@ -145,9 +167,22 @@ function buildSystemPrompt(): string {
             summary: "One short sentence",
             durationSeconds: 5,
             backgroundColor: "#0f172a",
+            backgroundPresetId: "midnight",
+            backgroundOverlay: 0.35,
+            cameraMotion: "ken-burns",
             narration: "Spoken narration for this scene.",
             narrationStartSeconds: 1.5,
             narrationEndSeconds: 5,
+            titleAnimation: "pop-bounce",
+            character: {
+              characterId: "raka",
+              pose: "lambai",
+              expression: "senang",
+              facing: "front",
+              effect: "kilau",
+              talking: true,
+              animation: "zoom-in-out",
+            },
             elements: [
               {
                 type: "text",
@@ -191,6 +226,8 @@ function buildUserPrompt(
     `Tone: ${request.tone}`,
     `Captions: ${request.includeCaptions ? "enabled" : "disabled"}`,
     `Voiceover: ${request.includeVoiceover ? "enabled" : "disabled"}`,
+    `Character: ${request.includeCharacter ? `enabled (${request.characterId})` : "disabled"}`,
+    `Title motion: ${request.titleAnimation}`,
     "Return only the JSON plan.",
   ].join("\n")
 }
@@ -313,6 +350,14 @@ function normalizePlanCandidate(
     1,
     AI_GENERATION_MAX_SCENES
   )
+  const primaryCharacter = resolvePrimaryCharacterId(
+    request.prompt,
+    request.characterId
+  )
+  const fallbackTitleAnimation = resolveTitleAnimationForTone(
+    request.tone,
+    request.titleAnimation
+  )
   const sceneDuration = roundSeconds(
     clampNumber(
       request.sceneDurationSeconds,
@@ -360,14 +405,106 @@ function normalizePlanCandidate(
       /^#[0-9a-f]{6}$/i.test(scene.backgroundColor.trim())
         ? scene.backgroundColor.trim()
         : fallbackBackgrounds[index % fallbackBackgrounds.length]
+    const fallbackPaletteEntry =
+      AI_SCENE_PALETTE[index % AI_SCENE_PALETTE.length]
+    const fallbackBackgroundPresetId =
+      AI_SCENE_PALETTE.find(
+        (entry) => entry.background === backgroundColor.toLowerCase()
+      )?.backgroundPresetId ?? fallbackPaletteEntry.backgroundPresetId
+    const normalizedBackgroundPresetId =
+      typeof scene.backgroundPresetId === "string" &&
+      isSceneBackgroundPresetId(scene.backgroundPresetId)
+        ? scene.backgroundPresetId
+        : fallbackBackgroundPresetId
+    const rawOverlay = readFiniteNumber(scene.backgroundOverlay)
+    const normalizedBackgroundOverlay =
+      rawOverlay === null
+        ? DEFAULT_BACKGROUND_OVERLAY
+        : clampNumber(rawOverlay, 0, MAX_BACKGROUND_OVERLAY)
+    const fallbackCameraMotion = resolveAiCameraMotionForScene(
+      request.tone,
+      index,
+      Math.min(rawScenes.length, sceneCount) || 1
+    )
+    const normalizedCameraMotion =
+      typeof scene.cameraMotion === "string" &&
+      isSceneCameraMotion(scene.cameraMotion)
+        ? scene.cameraMotion
+        : fallbackCameraMotion
+
+    const normalizedTitleAnimation =
+      request.titleAnimation !== "auto"
+        ? request.titleAnimation
+        : typeof scene.titleAnimation === "string" &&
+            isAnimationPresetId(scene.titleAnimation)
+          ? scene.titleAnimation
+          : fallbackTitleAnimation
 
     const normalized: Record<string, unknown> = {
       title,
       summary: readString(scene.summary, 600) || narration || title,
       durationSeconds: sceneDuration,
       backgroundColor,
+      backgroundPresetId: normalizedBackgroundPresetId,
+      backgroundOverlay: normalizedBackgroundOverlay,
+      cameraMotion: normalizedCameraMotion,
       narration,
+      titleAnimation: normalizedTitleAnimation,
       elements,
+    }
+
+    if (request.includeCharacter) {
+      const rawChar = asRecord(scene.character)
+      const fallbackChar = buildAiCharacterForScene({
+        characterId: primaryCharacter,
+        sceneIndex: index,
+        totalScenes: Math.min(rawScenes.length, sceneCount) || 1,
+        tone: request.tone,
+        talking: Boolean(narration),
+      })
+      const chosenId =
+        request.characterId !== "auto"
+          ? request.characterId
+          : typeof rawChar?.characterId === "string" &&
+              isCharacterId(rawChar.characterId)
+            ? rawChar.characterId
+            : fallbackChar.characterId
+      const candidateChar = {
+        characterId: chosenId,
+        pose:
+          typeof rawChar?.pose === "string" && isCharacterPose(rawChar.pose)
+            ? rawChar.pose
+            : fallbackChar.pose,
+        expression:
+          typeof rawChar?.expression === "string" &&
+          isCharacterExpression(rawChar.expression)
+            ? rawChar.expression
+            : fallbackChar.expression,
+        facing:
+          typeof rawChar?.facing === "string" &&
+          isCharacterFacing(rawChar.facing)
+            ? rawChar.facing
+            : fallbackChar.facing,
+        effect:
+          typeof rawChar?.effect === "string" &&
+          isCharacterEffect(rawChar.effect)
+            ? rawChar.effect
+            : fallbackChar.effect,
+        talking:
+          typeof rawChar?.talking === "boolean"
+            ? rawChar.talking
+            : fallbackChar.talking,
+        animation:
+          typeof rawChar?.animation === "string" &&
+          isAnimationPresetId(rawChar.animation)
+            ? rawChar.animation
+            : fallbackChar.animation,
+        ...(typeof rawChar?.speechBubble === "string" &&
+        rawChar.speechBubble.trim()
+          ? { speechBubble: readString(rawChar.speechBubble, 140) }
+          : {}),
+      }
+      normalized.character = aiGeneratedCharacterSchema.parse(candidateChar)
     }
 
     if (narration) {

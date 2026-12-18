@@ -13,11 +13,14 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 
+import { useAssetPreviewUrl } from "@/hooks/use-asset-preview-url"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import {
+  ANIMATION_PRESETS,
+  KEYFRAME_EASINGS,
   MAX_ELEMENT_OPACITY,
   MAX_ELEMENT_ROTATION,
   MAX_ELEMENT_SCALE,
@@ -27,6 +30,7 @@ import {
   MIN_ELEMENT_ROTATION,
   MIN_ELEMENT_SCALE,
   MIN_POSITION_FRACTION,
+  buildPresetKeyframes,
   evaluateElementAtTime,
   findKeyframeAtTime,
   formatTimelineSeconds,
@@ -35,11 +39,29 @@ import {
   sortKeyframes,
   updateElementTransformAtTime,
   upsertKeyframeAtTime,
+  type AnimationPresetId,
 } from "@/lib/animation"
+import {
+  CHARACTER_CAST,
+  CHARACTER_EFFECT_OPTIONS,
+  CHARACTER_EXPRESSION_OPTIONS,
+  CHARACTER_FACING_OPTIONS,
+  CHARACTER_POSE_OPTIONS,
+} from "@/lib/characters"
 import type {
   Asset,
+  CharacterEffect,
+  CharacterExpression,
+  CharacterFacing,
+  CharacterId,
+  CharacterPose,
+  KeyframeEasing,
   SceneAudioElement,
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
   SceneCaptionElement,
+  SceneCharacterElement,
   SceneElement,
   SceneImageElement,
   SceneTextElement,
@@ -56,6 +78,14 @@ import {
   formatFileSize,
   formatMediaDuration,
 } from "@/lib/media/media-format"
+import {
+  DEFAULT_SCENE_BACKGROUND_PRESET_ID,
+  MAX_BACKGROUND_OVERLAY,
+  SCENE_BACKGROUND_MODES,
+  SCENE_BACKGROUND_PRESETS,
+  SCENE_CAMERA_MOTIONS,
+  getSceneBackgroundPreset,
+} from "@/lib/scene-backgrounds"
 import {
   CANVAS_PRESETS,
   MAX_CANVAS_SIZE,
@@ -326,11 +356,13 @@ function DeleteElementButton({
         ? "Delete text"
         : element.type === "caption"
           ? "Delete caption"
-          : element.type === "video"
-            ? "Delete video"
-            : element.type === "audio"
-              ? "Delete audio"
-              : "Delete image"}
+          : element.type === "character"
+            ? "Delete character"
+            : element.type === "video"
+              ? "Delete video"
+              : element.type === "audio"
+                ? "Delete audio"
+                : "Delete image"}
     </Button>
   )
 }
@@ -493,7 +525,48 @@ function SharedElementAnimationSections({
       </PropertiesSection>
 
       {showKeyframes ? (
-        <PropertiesSection title="Keyframes">
+        <PropertiesSection title="Motion & keyframes">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="element-motion-preset"
+              className="text-xs font-medium text-foreground"
+            >
+              Quick animation preset
+            </label>
+            <select
+              id="element-motion-preset"
+              defaultValue=""
+              onChange={(event) => {
+                const value = event.target.value as AnimationPresetId | ""
+                if (!value) {
+                  return
+                }
+
+                const nextKeyframes = buildPresetKeyframes(
+                  element,
+                  value,
+                  sceneDurationMs,
+                  { holdAtEnd: element.type === "character" }
+                )
+                onChange({
+                  ...element,
+                  keyframes: nextKeyframes,
+                })
+                event.target.value = ""
+              }}
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              <option value="" disabled>
+                Choose preset to apply…
+              </option>
+              {ANIMATION_PRESETS.map((preset) => (
+                <option key={preset.value} value={preset.value}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="flex items-center gap-2">
             <Button
               type="button"
@@ -519,6 +592,31 @@ function SharedElementAnimationSections({
             ) : null}
           </div>
 
+          {activeKeyframe ? (
+            <Field label="Keyframe easing" htmlFor="keyframe-easing">
+              <select
+                id="keyframe-easing"
+                value={activeKeyframe.easing ?? "linear"}
+                onChange={(event) => {
+                  const easing = event.target.value as KeyframeEasing
+                  onChange({
+                    ...element,
+                    keyframes: keyframes.map((kf) =>
+                      kf.id === activeKeyframe.id ? { ...kf, easing } : kf
+                    ),
+                  })
+                }}
+                className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+              >
+                {KEYFRAME_EASINGS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
+
           {keyframes.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {keyframes.map((keyframe) => {
@@ -543,8 +641,8 @@ function SharedElementAnimationSections({
             </div>
           ) : (
             <p className="text-[11px] text-muted-foreground">
-              Add keyframes at different times to animate position, scale,
-              opacity, or rotation.
+              Pick a quick preset or add keyframes at different times to animate
+              position, scale, opacity, or rotation.
             </p>
           )}
         </PropertiesSection>
@@ -727,6 +825,61 @@ function TextElementProperties({
             onEditEnd={onEditEnd}
           />
         </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Align" htmlFor="element-text-align">
+            <select
+              id="element-text-align"
+              value={element.textAlign ?? "left"}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  textAlign: event.target
+                    .value as SceneCaptionElement["textAlign"],
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CAPTION_TEXT_ALIGN_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Title pill" htmlFor="element-text-pill">
+            <Button
+              id="element-text-pill"
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={element.backgroundEnabled === true}
+              onClick={() =>
+                onChange({
+                  ...element,
+                  backgroundEnabled: !element.backgroundEnabled,
+                })
+              }
+              className="h-8 w-full justify-start text-xs"
+            >
+              {element.backgroundEnabled ? "Backdrop: on" : "Backdrop: off"}
+            </Button>
+          </Field>
+        </div>
+
+        {element.backgroundEnabled ? (
+          <ColorField
+            id="element-text-background-color"
+            label="Backdrop color"
+            value={element.backgroundColor ?? "#0f172a"}
+            onChange={(backgroundColor) =>
+              onChange({ ...element, backgroundColor })
+            }
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+          />
+        ) : null}
       </PropertiesSection>
 
       <SharedElementAnimationSections
@@ -737,6 +890,184 @@ function TextElementProperties({
         sceneDurationMs={sceneDurationMs}
         onSeek={onSeek}
         onChange={(updated) => onChange(updated as SceneTextElement)}
+        onDelete={onDelete}
+        onEditStart={onEditStart}
+        onEditEnd={onEditEnd}
+      />
+    </div>
+  )
+}
+
+function CharacterElementProperties({
+  element,
+  canvasWidth,
+  canvasHeight,
+  playheadMs,
+  sceneDurationMs,
+  onSeek,
+  onChange,
+  onDelete,
+  onEditStart,
+  onEditEnd,
+}: {
+  element: SceneCharacterElement
+  canvasWidth: number
+  canvasHeight: number
+  playheadMs: number
+  sceneDurationMs: number
+  onSeek: (timeMs: number) => void
+  onChange: (element: SceneCharacterElement) => void
+  onDelete: () => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
+}) {
+  return (
+    <div className="divide-y divide-border/70">
+      <PropertiesSection title="Character">
+        <Field label="Cast preset" htmlFor="character-id">
+          <select
+            id="character-id"
+            value={element.characterId}
+            onChange={(event) =>
+              onChange({
+                ...element,
+                characterId: event.target.value as CharacterId,
+              })
+            }
+            className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+          >
+            {CHARACTER_CAST.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} — {item.role}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Pose" htmlFor="character-pose">
+            <select
+              id="character-pose"
+              value={element.pose}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  pose: event.target.value as CharacterPose,
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CHARACTER_POSE_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Expression" htmlFor="character-expression">
+            <select
+              id="character-expression"
+              value={element.expression}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  expression: event.target.value as CharacterExpression,
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CHARACTER_EXPRESSION_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Facing" htmlFor="character-facing">
+            <select
+              id="character-facing"
+              value={element.facing}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  facing: event.target.value as CharacterFacing,
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CHARACTER_FACING_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Emotion icon" htmlFor="character-effect">
+            <select
+              id="character-effect"
+              value={element.effect}
+              onChange={(event) =>
+                onChange({
+                  ...element,
+                  effect: event.target.value as CharacterEffect,
+                })
+              }
+              className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+            >
+              {CHARACTER_EFFECT_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={element.talking}
+          onClick={() => onChange({ ...element, talking: !element.talking })}
+          className="h-8 w-full justify-start text-xs"
+        >
+          {element.talking
+            ? "Talking mouth animation: on"
+            : "Talking mouth animation: off"}
+        </Button>
+
+        <Field label="Speech bubble (optional)" htmlFor="character-bubble">
+          <Input
+            id="character-bubble"
+            value={element.speechBubble ?? ""}
+            maxLength={140}
+            placeholder="Halo semuanya!"
+            onFocus={onEditStart}
+            onBlur={onEditEnd}
+            onChange={(event) =>
+              onChange({
+                ...element,
+                speechBubble: event.target.value,
+              })
+            }
+            className="h-8 text-xs"
+          />
+        </Field>
+      </PropertiesSection>
+
+      <SharedElementAnimationSections
+        element={element}
+        canvasWidth={canvasWidth}
+        canvasHeight={canvasHeight}
+        playheadMs={playheadMs}
+        sceneDurationMs={sceneDurationMs}
+        onSeek={onSeek}
+        onChange={(updated) => onChange(updated as SceneCharacterElement)}
         onDelete={onDelete}
         onEditStart={onEditStart}
         onEditEnd={onEditEnd}
@@ -1525,6 +1856,19 @@ export function SceneElementProperties({
           onEditStart={onEditStart}
           onEditEnd={onEditEnd}
         />
+      ) : element.type === "character" ? (
+        <CharacterElementProperties
+          element={element}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
+          playheadMs={playheadMs}
+          sceneDurationMs={sceneDurationMs}
+          onSeek={onSeek}
+          onChange={onChange}
+          onDelete={onDelete}
+          onEditStart={onEditStart}
+          onEditEnd={onEditEnd}
+        />
       ) : element.type === "video" ? (
         <VideoElementProperties
           element={element}
@@ -1568,19 +1912,63 @@ export function SceneElementProperties({
   )
 }
 
+function BackgroundImageThumb({ asset }: { asset: Asset }) {
+  const { status, url } = useAssetPreviewUrl(asset)
+
+  if (status === "ready" && url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt=""
+        draggable={false}
+        className="absolute inset-0 size-full object-cover"
+      />
+    )
+  }
+
+  return (
+    <span className="absolute inset-0 flex items-center justify-center bg-slate-800 text-[9px] text-slate-300">
+      {status === "error" ? "Missing" : "Loading"}
+    </span>
+  )
+}
+
 export function SceneCanvasSettings({
   backgroundColor,
+  backgroundMode,
+  backgroundPresetId,
+  backgroundAssetId,
+  backgroundOverlay,
+  cameraMotion,
+  imageAssets,
   canvasWidth,
   canvasHeight,
   onBackgroundColorChange,
+  onBackgroundModeChange,
+  onBackgroundPresetChange,
+  onBackgroundAssetChange,
+  onBackgroundOverlayChange,
+  onCameraMotionChange,
   onCanvasSizeChange,
   onEditStart,
   onEditEnd,
 }: {
   backgroundColor: string
+  backgroundMode: SceneBackgroundMode
+  backgroundPresetId?: SceneBackgroundPresetId
+  backgroundAssetId?: string
+  backgroundOverlay: number
+  cameraMotion: SceneCameraMotion
+  imageAssets: Asset[]
   canvasWidth: number
   canvasHeight: number
   onBackgroundColorChange: (color: string) => void
+  onBackgroundModeChange: (mode: SceneBackgroundMode) => void
+  onBackgroundPresetChange: (presetId: SceneBackgroundPresetId) => void
+  onBackgroundAssetChange: (assetId: string | null) => void
+  onBackgroundOverlayChange: (overlay: number) => void
+  onCameraMotionChange: (motion: SceneCameraMotion) => void
   onCanvasSizeChange: (width: number, height: number) => void
   onEditStart?: () => void
   onEditEnd?: () => void
@@ -1592,6 +1980,12 @@ export function SceneCanvasSettings({
   const canvasValid =
     isValidCanvasDimension(canvasWidth) &&
     isValidCanvasDimension(canvasHeight)
+  const activePreset = getSceneBackgroundPreset(
+    backgroundPresetId ?? DEFAULT_SCENE_BACKGROUND_PRESET_ID
+  )
+  const activeCamera =
+    SCENE_CAMERA_MOTIONS.find((option) => option.value === cameraMotion) ??
+    SCENE_CAMERA_MOTIONS[0]
 
   return (
     <div className="divide-y divide-border/70">
@@ -1623,6 +2017,134 @@ export function SceneCanvasSettings({
             />
           ))}
         </div>
+
+        <div className="space-y-1.5">
+          <span className="text-xs font-medium text-foreground">
+            Background style
+          </span>
+          <div
+            className="grid grid-cols-3 gap-1.5"
+            role="group"
+            aria-label="Background style"
+          >
+            {SCENE_BACKGROUND_MODES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                title={option.description}
+                aria-pressed={backgroundMode === option.value}
+                onClick={() => onBackgroundModeChange(option.value)}
+                className={cn(
+                  "h-8 rounded-lg border text-xs font-medium transition-colors",
+                  backgroundMode === option.value
+                    ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                    : "border-border text-muted-foreground hover:bg-muted/50"
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {backgroundMode === "preset" ? (
+          <div className="space-y-1.5">
+            <div
+              className="grid grid-cols-3 gap-2"
+              role="group"
+              aria-label="Background presets"
+            >
+              {SCENE_BACKGROUND_PRESETS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  title={option.description}
+                  aria-label={`Use ${option.label} background`}
+                  aria-pressed={activePreset?.id === option.id}
+                  onClick={() => onBackgroundPresetChange(option.id)}
+                  className={cn(
+                    "overflow-hidden rounded-lg border text-left transition-all",
+                    activePreset?.id === option.id
+                      ? "border-indigo-500 ring-2 ring-indigo-200"
+                      : "border-border hover:border-indigo-300"
+                  )}
+                >
+                  <span
+                    className="block h-11 w-full"
+                    style={option.backgroundStyle}
+                  />
+                  <span className="block truncate bg-white px-1.5 py-1 text-[10px] font-medium text-foreground">
+                    {option.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {activePreset?.description ?? "Choose a preset backdrop."}
+            </p>
+          </div>
+        ) : null}
+
+        {backgroundMode === "image" ? (
+          <div className="space-y-2.5">
+            {imageAssets.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                No image media in this project yet. Upload an image from the
+                project Media Library, then pick it here.
+              </p>
+            ) : (
+              <div
+                className="grid grid-cols-3 gap-2"
+                role="group"
+                aria-label="Background images"
+              >
+                {imageAssets.map((asset) => (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    title={asset.name}
+                    aria-label={`Use image ${asset.name} as background`}
+                    aria-pressed={backgroundAssetId === asset.id}
+                    onClick={() => onBackgroundAssetChange(asset.id)}
+                    className={cn(
+                      "relative h-14 overflow-hidden rounded-lg border bg-slate-900 transition-all",
+                      backgroundAssetId === asset.id
+                        ? "border-indigo-500 ring-2 ring-indigo-200"
+                        : "border-border hover:border-indigo-300"
+                    )}
+                  >
+                    <BackgroundImageThumb asset={asset} />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <Field
+              label={`Image overlay · ${Math.round(backgroundOverlay * 100)}%`}
+              htmlFor="background-overlay"
+            >
+              <input
+                id="background-overlay"
+                type="range"
+                min={0}
+                max={MAX_BACKGROUND_OVERLAY}
+                step={0.05}
+                value={backgroundOverlay}
+                onPointerDown={onEditStart}
+                onPointerUp={onEditEnd}
+                onPointerCancel={onEditEnd}
+                onBlur={onEditEnd}
+                onChange={(event) =>
+                  onBackgroundOverlayChange(Number(event.target.value))
+                }
+                className="h-1.5 w-full cursor-pointer accent-indigo-600"
+              />
+            </Field>
+            <p className="text-[11px] text-muted-foreground">
+              Darkens the image so characters and text stay readable.
+            </p>
+          </div>
+        ) : null}
 
         <Field label="Size preset" htmlFor="canvas-preset">
           <select
@@ -1691,6 +2213,35 @@ export function SceneCanvasSettings({
             with the canvas.
           </p>
         )}
+      </PropertiesSection>
+
+      <PropertiesSection title="Camera motion">
+        <Field label="Scene camera" htmlFor="scene-camera-motion">
+          <select
+            id="scene-camera-motion"
+            value={cameraMotion}
+            onChange={(event) => {
+              const next = SCENE_CAMERA_MOTIONS.find(
+                (option) => option.value === event.target.value
+              )
+
+              if (next) {
+                onCameraMotionChange(next.value)
+              }
+            }}
+            className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-xs font-medium shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25"
+          >
+            {SCENE_CAMERA_MOTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <p className="text-[11px] text-muted-foreground">
+          {activeCamera.description} Camera motion moves the whole frame
+          (background and all layers) during playback and project preview.
+        </p>
       </PropertiesSection>
     </div>
   )

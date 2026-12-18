@@ -19,6 +19,7 @@ import {
   Play,
   Plus,
   SkipBack,
+  Smile,
   Trash2,
   Type,
   Unlock,
@@ -77,7 +78,13 @@ interface SceneTimelineProps {
   onSwitchScene: (sceneId: string) => void
 }
 
-type TimelineCategory = "video" | "image" | "text" | "caption" | "audio"
+type TimelineCategory =
+  | "video"
+  | "image"
+  | "character"
+  | "text"
+  | "caption"
+  | "audio"
 
 interface CategoryMeta {
   key: TimelineCategory
@@ -101,6 +108,13 @@ const CATEGORIES: CategoryMeta[] = [
     icon: ImageIcon,
     iconClass: "bg-emerald-50 text-emerald-600",
     clipClass: "border-emerald-300 bg-emerald-100/80 text-emerald-900",
+  },
+  {
+    key: "character",
+    label: "Characters",
+    icon: Smile,
+    iconClass: "bg-rose-50 text-rose-600",
+    clipClass: "border-rose-300 bg-rose-100/80 text-rose-900",
   },
   {
     key: "text",
@@ -801,6 +815,7 @@ export function SceneTimeline({
     const grouped: Record<TimelineCategory, SceneElement[]> = {
       video: [],
       image: [],
+      character: [],
       text: [],
       caption: [],
       audio: [],

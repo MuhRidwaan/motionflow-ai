@@ -20,7 +20,8 @@ import { useAiPlanEngineStatus } from "@/hooks/use-ai-plan-engine"
 
 const creationSteps = [
   "A local project with the video ratio you pick.",
-  "Sequential scenes with editable titles and text layers.",
+  "Sequential scenes with animated titles & text keyframes.",
+  "Expressive stickman/cartoon characters with poses & talking mouth.",
   "Caption cues synced to the generated timing.",
   "Optional voiceover audio layers with aligned timing.",
 ]

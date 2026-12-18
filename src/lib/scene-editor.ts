@@ -1,6 +1,13 @@
+import { getCharacterDefinition } from "@/lib/characters"
 import type {
   Asset,
+  CharacterEffect,
+  CharacterExpression,
+  CharacterFacing,
+  CharacterId,
+  CharacterPose,
   SceneAudioElement,
+  SceneCharacterElement,
   SceneElement,
   SceneImageElement,
   SceneTextElement,
@@ -139,7 +146,85 @@ export function createTextElement({
     fontSize: 0.07,
     fontWeight: 600,
     color: "#111827",
+    textAlign: "left",
+    backgroundColor: "#0f172a",
+    backgroundEnabled: false,
     ...resolveDefaultElementTiming("text", sceneDurationMs),
+    visible: true,
+    locked: false,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export interface CreateCharacterElementInput {
+  projectId: string
+  sceneId: string
+  sceneDurationMs: number
+  characterId?: CharacterId
+  pose?: CharacterPose
+  expression?: CharacterExpression
+  facing?: CharacterFacing
+  effect?: CharacterEffect
+  talking?: boolean
+  speechBubble?: string
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  startTimeMs?: number
+  endTimeMs?: number
+}
+
+export function createCharacterElement({
+  projectId,
+  sceneId,
+  sceneDurationMs,
+  characterId = "raka",
+  pose = "lambai",
+  expression = "senang",
+  facing = "front",
+  effect = "none",
+  talking = false,
+  speechBubble,
+  x = 0.34,
+  y = 0.28,
+  width = 0.32,
+  height = 0.56,
+  startTimeMs = 0,
+  endTimeMs,
+}: CreateCharacterElementInput): SceneCharacterElement {
+  const now = new Date()
+  const safeDuration = Math.max(0, Math.round(sceneDurationMs))
+  const resolvedStart = clamp(Math.round(startTimeMs), 0, Math.max(0, safeDuration - 200))
+  const resolvedEnd = clamp(
+    Math.round(endTimeMs ?? safeDuration),
+    Math.min(safeDuration, resolvedStart + 200),
+    Math.max(200, safeDuration)
+  )
+
+  return {
+    id: crypto.randomUUID(),
+    sceneId,
+    projectId,
+    type: "character",
+    characterId,
+    pose,
+    expression,
+    facing,
+    effect,
+    talking,
+    ...(speechBubble?.trim() ? { speechBubble: speechBubble.trim().slice(0, 140) } : {}),
+    x,
+    y,
+    width,
+    height,
+    scale: 1,
+    opacity: 1,
+    rotation: 0,
+    keyframes: [],
+    startTimeMs: resolvedStart,
+    endTimeMs: resolvedEnd,
     visible: true,
     locked: false,
     createdAt: now,
@@ -331,6 +416,11 @@ export function getSceneElementLabel(
       : element.type === "caption"
         ? "Caption cue"
         : "Text layer"
+  }
+
+  if (element.type === "character") {
+    const character = getCharacterDefinition(element.characterId)
+    return `${character.name} (${element.pose})`
   }
 
   return (

@@ -8,15 +8,31 @@ import {
   MIN_ELEMENT_ROTATION,
   MIN_ELEMENT_SCALE,
   MIN_POSITION_FRACTION,
+  isKeyframeEasing,
   resolveElementTiming,
   resolveSceneDurationMs,
   sortKeyframes,
 } from "../animation"
+import {
+  isCharacterEffect,
+  isCharacterExpression,
+  isCharacterFacing,
+  isCharacterId,
+  isCharacterPose,
+} from "../characters"
 import { mediaFileExists } from "../media/opfs-storage"
 import {
   isCaptionAnimationStyle,
   isCaptionTextAlign,
 } from "../captions"
+import {
+  DEFAULT_BACKGROUND_OVERLAY,
+  DEFAULT_SCENE_BACKGROUND_PRESET_ID,
+  clampBackgroundOverlay,
+  isSceneBackgroundMode,
+  isSceneBackgroundPresetId,
+  isSceneCameraMotion,
+} from "../scene-backgrounds"
 import { createAudioElement, createImageElement, createVideoElement, normalizeLayerStack } from "../scene-editor"
 import {
   MAX_CANVAS_SIZE,
@@ -29,6 +45,9 @@ import type {
   Asset,
   Scene,
   SceneAudioElement,
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
   SceneElement,
   SceneElementKeyframe,
   SceneImageElement,
@@ -44,6 +63,11 @@ export interface SaveSceneEditorInput {
   projectId: string
   sceneId: string
   backgroundColor: string
+  backgroundMode?: SceneBackgroundMode
+  backgroundPresetId?: SceneBackgroundPresetId | null
+  backgroundAssetId?: string | null
+  backgroundOverlay?: number
+  cameraMotion?: SceneCameraMotion
   canvasWidth: number
   canvasHeight: number
   duration?: number
@@ -126,6 +150,16 @@ function normalizeBackgroundColor(color: string): string {
   return value
 }
 
+function normalizeBackgroundMode(
+  mode: SceneBackgroundMode
+): SceneBackgroundMode {
+  if (!isSceneBackgroundMode(mode)) {
+    throw new Error("Background mode is not supported.")
+  }
+
+  return mode
+}
+
 interface NormalizeContext {
   sceneId: string
   projectId: string
@@ -184,6 +218,9 @@ function normalizeKeyframes(
         MAX_ELEMENT_ROTATION,
         "Keyframe rotation"
       ),
+      ...(keyframe.easing && isKeyframeEasing(keyframe.easing)
+        ? { easing: keyframe.easing }
+        : {}),
     })
   }
 
@@ -295,6 +332,16 @@ function normalizeElement(
       throw new Error("Text color must be a hex value like #111827.")
     }
 
+    const textAlign =
+      element.textAlign && isCaptionTextAlign(element.textAlign)
+        ? element.textAlign
+        : "left"
+    const backgroundColor =
+      element.backgroundColor &&
+      hexColorPattern.test(element.backgroundColor.trim().toLowerCase())
+        ? element.backgroundColor.trim().toLowerCase()
+        : "#0f172a"
+
     return {
       ...base,
       type: "text",
@@ -302,6 +349,34 @@ function normalizeElement(
       fontSize,
       fontWeight: element.fontWeight,
       color,
+      textAlign,
+      backgroundColor,
+      backgroundEnabled: element.backgroundEnabled === true,
+    }
+  }
+
+  if (element.type === "character") {
+    const characterId = isCharacterId(element.characterId)
+      ? element.characterId
+      : "raka"
+    const pose = isCharacterPose(element.pose) ? element.pose : "diam"
+    const expression = isCharacterExpression(element.expression)
+      ? element.expression
+      : "senang"
+    const facing = isCharacterFacing(element.facing) ? element.facing : "front"
+    const effect = isCharacterEffect(element.effect) ? element.effect : "none"
+    const speechBubble = element.speechBubble?.trim().slice(0, 140)
+
+    return {
+      ...base,
+      type: "character",
+      characterId,
+      pose,
+      expression,
+      facing,
+      effect,
+      talking: element.talking === true,
+      ...(speechBubble ? { speechBubble } : {}),
     }
   }
 
@@ -649,6 +724,11 @@ export async function saveSceneEditor({
   projectId,
   sceneId,
   backgroundColor,
+  backgroundMode,
+  backgroundPresetId,
+  backgroundAssetId,
+  backgroundOverlay,
+  cameraMotion,
   canvasWidth,
   canvasHeight,
   duration,
@@ -675,6 +755,83 @@ export async function saveSceneEditor({
   const height = normalizeCanvasDimension(canvasHeight, "Canvas height")
   const normalizedDuration =
     duration !== undefined ? normalizeSceneDuration(duration) : undefined
+
+  const sceneSnapshot = await db.scenes.get(sceneId)
+
+  if (!sceneSnapshot || sceneSnapshot.projectId !== projectId) {
+    throw new Error("Scene not found in this project.")
+  }
+
+  const nextBackgroundMode =
+    backgroundMode !== undefined
+      ? normalizeBackgroundMode(backgroundMode)
+      : isSceneBackgroundMode(sceneSnapshot.backgroundMode)
+        ? sceneSnapshot.backgroundMode
+        : "solid"
+
+  let nextBackgroundPresetId: SceneBackgroundPresetId | undefined
+  if (nextBackgroundMode === "preset") {
+    const candidate =
+      backgroundPresetId === undefined
+        ? sceneSnapshot.backgroundPresetId
+        : backgroundPresetId
+
+    if (candidate === null || candidate === undefined) {
+      nextBackgroundPresetId = DEFAULT_SCENE_BACKGROUND_PRESET_ID
+    } else if (isSceneBackgroundPresetId(candidate)) {
+      nextBackgroundPresetId = candidate
+    } else {
+      throw new Error("Background preset is not supported.")
+    }
+  }
+
+  const requestedBackgroundAssetId =
+    backgroundAssetId === undefined
+      ? undefined
+      : backgroundAssetId === null
+        ? null
+        : backgroundAssetId.trim() || null
+  let nextBackgroundAssetId: string | undefined
+
+  if (nextBackgroundMode === "image") {
+    const candidate =
+      requestedBackgroundAssetId === undefined
+        ? (sceneSnapshot.backgroundAssetId ?? null)
+        : requestedBackgroundAssetId
+
+    if (!candidate) {
+      throw new Error(
+        "Choose an image from the project media library for the background."
+      )
+    }
+
+    // Validated outside the Dexie transaction because OPFS reads must not
+    // interleave with an open transaction.
+    await verifyImageAssetAvailable(projectId, candidate)
+    nextBackgroundAssetId = candidate
+  }
+
+  const nextBackgroundOverlay =
+    backgroundOverlay === undefined
+      ? typeof sceneSnapshot.backgroundOverlay === "number"
+        ? clampBackgroundOverlay(sceneSnapshot.backgroundOverlay)
+        : DEFAULT_BACKGROUND_OVERLAY
+      : clampBackgroundOverlay(backgroundOverlay)
+
+  let nextCameraMotion: SceneCameraMotion = isSceneCameraMotion(
+    sceneSnapshot.cameraMotion
+  )
+    ? sceneSnapshot.cameraMotion
+    : "none"
+
+  if (cameraMotion !== undefined) {
+    if (!isSceneCameraMotion(cameraMotion)) {
+      throw new Error("Camera motion is not supported.")
+    }
+
+    nextCameraMotion = cameraMotion
+  }
+
   const now = new Date()
 
   return db.transaction(
@@ -712,8 +869,8 @@ export async function saveSceneEditor({
       }
 
       const assetIds = Array.from(
-        new Set(
-          elements
+        new Set([
+          ...elements
             .filter(
               (
                 element
@@ -725,8 +882,9 @@ export async function saveSceneEditor({
                 element.type === "video" ||
                 element.type === "audio"
             )
-            .map((element) => element.assetId)
-        )
+            .map((element) => element.assetId),
+          ...(nextBackgroundAssetId ? [nextBackgroundAssetId] : []),
+        ])
       )
       const assets = await db.assets.bulkGet(assetIds)
       const assetsById = new Map<string, Asset>()
@@ -734,6 +892,20 @@ export async function saveSceneEditor({
       for (const asset of assets) {
         if (asset) {
           assetsById.set(asset.id, asset)
+        }
+      }
+
+      if (nextBackgroundAssetId) {
+        const backgroundAsset = assetsById.get(nextBackgroundAssetId)
+
+        if (
+          !backgroundAsset ||
+          backgroundAsset.type !== "image" ||
+          backgroundAsset.projectId !== projectId
+        ) {
+          throw new Error(
+            "The background image is not available in this project."
+          )
         }
       }
 
@@ -762,6 +934,11 @@ export async function saveSceneEditor({
 
       await db.scenes.update(sceneId, {
         backgroundColor: color,
+        backgroundMode: nextBackgroundMode,
+        backgroundPresetId: nextBackgroundPresetId,
+        backgroundAssetId: nextBackgroundAssetId,
+        backgroundOverlay: nextBackgroundOverlay,
+        cameraMotion: nextCameraMotion,
         canvasWidth: width,
         canvasHeight: height,
         duration: nextDuration,
@@ -773,6 +950,11 @@ export async function saveSceneEditor({
         scene: {
           ...scene,
           backgroundColor: color,
+          backgroundMode: nextBackgroundMode,
+          backgroundPresetId: nextBackgroundPresetId,
+          backgroundAssetId: nextBackgroundAssetId,
+          backgroundOverlay: nextBackgroundOverlay,
+          cameraMotion: nextCameraMotion,
           canvasWidth: width,
           canvasHeight: height,
           duration: nextDuration,

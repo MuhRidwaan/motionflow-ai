@@ -1,11 +1,133 @@
 import gsap from "gsap"
 
 import type {
+  KeyframeEasing,
   SceneElement,
   SceneElementKeyframe,
 } from "@/lib/database/types"
 import { clamp } from "@/lib/scene-editor"
 import { DEFAULT_SCENE_DURATION } from "@/lib/scene-meta"
+
+export const KEYFRAME_EASINGS: ReadonlyArray<{
+  value: KeyframeEasing
+  label: string
+}> = [
+  { value: "linear", label: "Linear" },
+  { value: "ease-out", label: "Ease out" },
+  { value: "ease-in-out", label: "Ease in-out" },
+  { value: "back-out", label: "Pop / Back out" },
+]
+
+const keyframeEasingSet = new Set<KeyframeEasing>(
+  KEYFRAME_EASINGS.map((item) => item.value)
+)
+
+export function isKeyframeEasing(value: string): value is KeyframeEasing {
+  return keyframeEasingSet.has(value as KeyframeEasing)
+}
+
+const easeCache = new Map<KeyframeEasing, (value: number) => number>([
+  ["linear", (value) => value],
+  ["ease-out", gsap.parseEase("power3.out")],
+  ["ease-in-out", gsap.parseEase("power2.inOut")],
+  ["back-out", gsap.parseEase("back.out(1.45)")],
+])
+
+function resolveEasedProgress(
+  progress: number,
+  easing: KeyframeEasing | undefined
+): number {
+  const fn = (easing && easeCache.get(easing)) || easeCache.get("linear")!
+  return fn(clamp(progress, 0, 1))
+}
+
+export const ANIMATION_PRESET_IDS = [
+  "none",
+  "pop-bounce",
+  "slide-up",
+  "slide-left",
+  "slide-right",
+  "zoom-in",
+  "zoom-out",
+  "zoom-in-out",
+  "pan-left",
+  "pan-right",
+  "float",
+  "fade",
+] as const
+
+export type AnimationPresetId = (typeof ANIMATION_PRESET_IDS)[number]
+
+const animationPresetIdSet = new Set<string>(ANIMATION_PRESET_IDS)
+
+export function isAnimationPresetId(
+  value: unknown
+): value is AnimationPresetId {
+  return typeof value === "string" && animationPresetIdSet.has(value)
+}
+
+export const ANIMATION_PRESETS: ReadonlyArray<{
+  value: AnimationPresetId
+  label: string
+  description: string
+}> = [
+  { value: "none", label: "None (static)", description: "Remove keyframes." },
+  {
+    value: "pop-bounce",
+    label: "Pop bounce",
+    description: "Snappy overshoot pop-in and smooth exit.",
+  },
+  {
+    value: "slide-up",
+    label: "Slide up",
+    description: "Rises into frame with ease-out.",
+  },
+  {
+    value: "slide-right",
+    label: "Slide from left",
+    description: "Enters from the left into position.",
+  },
+  {
+    value: "slide-left",
+    label: "Slide from right",
+    description: "Enters from the right into position.",
+  },
+  {
+    value: "zoom-in",
+    label: "Zoom in",
+    description: "Smooth scale-in with subtle drift.",
+  },
+  {
+    value: "zoom-out",
+    label: "Zoom out",
+    description: "Starts large and settles back to normal size.",
+  },
+  {
+    value: "zoom-in-out",
+    label: "Zoom pulse (in-out)",
+    description: "Keeps pulsing gently between normal and enlarged.",
+  },
+  {
+    value: "pan-left",
+    label: "Pan left",
+    description: "Drifts smoothly across the frame to the left.",
+  },
+  {
+    value: "pan-right",
+    label: "Pan right",
+    description: "Drifts smoothly across the frame to the right.",
+  },
+  {
+    value: "float",
+    label: "Float",
+    description: "Gentle floating bob for lively characters.",
+  },
+  {
+    value: "fade",
+    label: "Fade",
+    description: "Clean opacity fade in and out.",
+  },
+]
 
 export const MIN_POSITION_FRACTION = -2
 export const MAX_POSITION_FRACTION = 3
@@ -215,13 +337,22 @@ export function evaluateElementAtTime(
         }
       }
 
-      const progress = clamp((timeMs - current.timeMs) / span, 0, 1)
+      const rawProgress = clamp((timeMs - current.timeMs) / span, 0, 1)
+      const progress = resolveEasedProgress(rawProgress, current.easing)
 
       return {
         x: gsap.utils.interpolate(current.x, next.x, progress),
         y: gsap.utils.interpolate(current.y, next.y, progress),
-        scale: gsap.utils.interpolate(current.scale, next.scale, progress),
-        opacity: gsap.utils.interpolate(current.opacity, next.opacity, progress),
+        scale: clamp(
+          gsap.utils.interpolate(current.scale, next.scale, progress),
+          MIN_ELEMENT_SCALE,
+          MAX_ELEMENT_SCALE
+        ),
+        opacity: clamp(
+          gsap.utils.interpolate(current.opacity, next.opacity, progress),
+          MIN_ELEMENT_OPACITY,
+          MAX_ELEMENT_OPACITY
+        ),
         rotation: gsap.utils.interpolate(
           current.rotation,
           next.rotation,
@@ -446,4 +577,299 @@ export function clampElementTimingForDuration(
 export function formatTimelineSeconds(timeMs: number): string {
   const seconds = Math.max(0, timeMs) / 1000
   return `${seconds.toFixed(2)}s`
+}
+
+export interface BuildPresetKeyframesOptions {
+  /** Override clip start in ms (defaults to element timing). */
+  startTimeMs?: number
+  /** Override clip end in ms (defaults to element timing). */
+  endTimeMs?: number
+  /** Keep visible at the end of the clip instead of fading out (useful for hosts). */
+  holdAtEnd?: boolean
+}
+
+function makeKeyframe(
+  timeMs: number,
+  sceneDurationMs: number,
+  transform: ElementTransform,
+  easing?: KeyframeEasing
+): SceneElementKeyframe {
+  return {
+    id: crypto.randomUUID(),
+    timeMs: normalizeTimeMs(timeMs, sceneDurationMs),
+    ...clampTransform(transform),
+    ...(easing ? { easing } : {}),
+  }
+}
+
+/**
+ * Builds a deterministic entrance + settle + optional exit keyframe sequence
+ * for any element based on its resting base transform.
+ */
+export function buildPresetKeyframes(
+  element: SceneElement,
+  preset: AnimationPresetId,
+  sceneDurationMs: number,
+  options: BuildPresetKeyframesOptions = {}
+): SceneElementKeyframe[] {
+  if (preset === "none") {
+    return []
+  }
+
+  const timing = resolveElementTiming(element, sceneDurationMs)
+  const startMs = clamp(
+    Math.round(options.startTimeMs ?? timing.startTimeMs),
+    0,
+    Math.max(0, sceneDurationMs - MIN_CLIP_DURATION_MS)
+  )
+  const endMs = clamp(
+    Math.round(options.endTimeMs ?? timing.endTimeMs),
+    startMs + MIN_CLIP_DURATION_MS,
+    Math.max(MIN_CLIP_DURATION_MS, Math.round(sceneDurationMs))
+  )
+  const clipDuration = Math.max(MIN_CLIP_DURATION_MS, endMs - startMs)
+  const rest = getBaseTransform(element)
+  const holdAtEnd = options.holdAtEnd === true
+
+  const dedupeKeyframes = (
+    frames: SceneElementKeyframe[]
+  ): SceneElementKeyframe[] => {
+    const byTime = new Map<number, SceneElementKeyframe>()
+    for (const keyframe of frames) {
+      byTime.set(keyframe.timeMs, keyframe)
+    }
+    return sortKeyframes(Array.from(byTime.values()))
+  }
+
+  if (
+    preset === "zoom-in-out" ||
+    preset === "pan-left" ||
+    preset === "pan-right" ||
+    preset === "float"
+  ) {
+    const at = (fraction: number) => startMs + clipDuration * fraction
+    const frames: SceneElementKeyframe[] = []
+
+    if (preset === "zoom-in-out") {
+      frames.push(
+        makeKeyframe(
+          startMs,
+          sceneDurationMs,
+          { ...rest, scale: rest.scale * 0.94, opacity: 0 },
+          "back-out"
+        ),
+        makeKeyframe(at(0.18), sceneDurationMs, rest, "ease-in-out"),
+        makeKeyframe(
+          at(0.38),
+          sceneDurationMs,
+          { ...rest, scale: rest.scale * 1.12 },
+          "ease-in-out"
+        ),
+        makeKeyframe(at(0.58), sceneDurationMs, rest, "ease-in-out"),
+        makeKeyframe(
+          at(0.78),
+          sceneDurationMs,
+          { ...rest, scale: rest.scale * 1.08 },
+          "ease-in-out"
+        )
+      )
+
+      if (holdAtEnd) {
+        frames.push(makeKeyframe(endMs, sceneDurationMs, rest))
+      } else {
+        frames.push(
+          makeKeyframe(at(0.9), sceneDurationMs, rest, "ease-in-out"),
+          makeKeyframe(endMs, sceneDurationMs, { ...rest, opacity: 0 })
+        )
+      }
+    } else if (preset === "pan-left" || preset === "pan-right") {
+      const direction = preset === "pan-left" ? 1 : -1
+      const startX = rest.x + 0.05 * direction
+      const endX = rest.x - 0.05 * direction
+      const lerpX = (fraction: number) => startX + (endX - startX) * fraction
+
+      frames.push(
+        makeKeyframe(
+          startMs,
+          sceneDurationMs,
+          { ...rest, x: startX, opacity: 0 },
+          "ease-out"
+        ),
+        makeKeyframe(
+          at(0.18),
+          sceneDurationMs,
+          { ...rest, x: lerpX(0.12), opacity: 1 },
+          "linear"
+        ),
+        makeKeyframe(
+          at(0.88),
+          sceneDurationMs,
+          { ...rest, x: lerpX(0.86), opacity: 1 },
+          "ease-in-out"
+        ),
+        makeKeyframe(endMs, sceneDurationMs, {
+          ...rest,
+          x: endX,
+          opacity: holdAtEnd ? 1 : 0,
+        })
+      )
+    } else {
+      frames.push(
+        makeKeyframe(
+          startMs,
+          sceneDurationMs,
+          { ...rest, y: rest.y + 0.01, opacity: 0 },
+          "ease-out"
+        ),
+        makeKeyframe(
+          at(0.16),
+          sceneDurationMs,
+          { ...rest, y: rest.y - 0.005, opacity: 1 },
+          "ease-in-out"
+        ),
+        makeKeyframe(
+          at(0.42),
+          sceneDurationMs,
+          { ...rest, y: rest.y - 0.03 },
+          "ease-in-out"
+        ),
+        makeKeyframe(
+          at(0.68),
+          sceneDurationMs,
+          { ...rest, y: rest.y + 0.02 },
+          "ease-in-out"
+        ),
+        makeKeyframe(
+          at(0.88),
+          sceneDurationMs,
+          { ...rest, y: rest.y - 0.01, opacity: 1 },
+          "ease-in-out"
+        )
+      )
+      frames.push(
+        holdAtEnd
+          ? makeKeyframe(endMs, sceneDurationMs, rest)
+          : makeKeyframe(endMs, sceneDurationMs, { ...rest, opacity: 0 })
+      )
+    }
+
+    return dedupeKeyframes(frames)
+  }
+
+  const enterDuration = Math.min(
+    preset === "zoom-in" || preset === "zoom-out" ? 500 : 400,
+    Math.max(120, Math.round(clipDuration * 0.38))
+  )
+  const enterEndMs = startMs + enterDuration
+  const exitDuration =
+    !options.holdAtEnd && clipDuration >= 750
+      ? Math.min(260, Math.round(clipDuration * 0.22))
+      : 0
+  const exitStartMs = endMs - exitDuration
+
+  let entryTransform: ElementTransform = { ...rest, opacity: 0 }
+  let entryEasing: KeyframeEasing = "ease-out"
+  let exitTransform: ElementTransform = { ...rest, opacity: 0 }
+
+  if (preset === "pop-bounce") {
+    entryTransform = {
+      ...rest,
+      y: rest.y + 0.04,
+      scale: Math.max(0.6, rest.scale * 0.68),
+      opacity: 0,
+      rotation: rest.rotation - 2,
+    }
+    entryEasing = "back-out"
+    exitTransform = {
+      ...rest,
+      y: rest.y - 0.025,
+      scale: Math.max(0.75, rest.scale * 0.92),
+      opacity: 0,
+    }
+  } else if (preset === "slide-up") {
+    entryTransform = {
+      ...rest,
+      y: rest.y + 0.08,
+      scale: Math.max(0.85, rest.scale * 0.95),
+      opacity: 0,
+    }
+    entryEasing = "ease-out"
+    exitTransform = {
+      ...rest,
+      y: rest.y - 0.04,
+      opacity: 0,
+    }
+  } else if (preset === "slide-left") {
+    entryTransform = {
+      ...rest,
+      x: rest.x + 0.14,
+      opacity: 0,
+    }
+    entryEasing = "ease-out"
+    exitTransform = {
+      ...rest,
+      x: rest.x - 0.06,
+      opacity: 0,
+    }
+  } else if (preset === "slide-right") {
+    entryTransform = {
+      ...rest,
+      x: rest.x - 0.14,
+      opacity: 0,
+    }
+    entryEasing = "ease-out"
+    exitTransform = {
+      ...rest,
+      x: rest.x + 0.06,
+      opacity: 0,
+    }
+  } else if (preset === "zoom-in") {
+    entryTransform = {
+      ...rest,
+      scale: Math.max(0.65, rest.scale * 0.8),
+      opacity: 0,
+    }
+    entryEasing = "ease-out"
+    exitTransform = {
+      ...rest,
+      scale: rest.scale * 1.04,
+      opacity: 0,
+    }
+  } else if (preset === "zoom-out") {
+    entryTransform = {
+      ...rest,
+      scale: rest.scale * 1.32,
+      opacity: 0,
+    }
+    entryEasing = "ease-out"
+    exitTransform = {
+      ...rest,
+      scale: rest.scale * 0.92,
+      opacity: 0,
+    }
+  } else {
+    entryTransform = { ...rest, opacity: 0 }
+    entryEasing = "ease-in-out"
+    exitTransform = { ...rest, opacity: 0 }
+  }
+
+  const keyframes: SceneElementKeyframe[] = [
+    makeKeyframe(startMs, sceneDurationMs, entryTransform, entryEasing),
+    makeKeyframe(
+      enterEndMs,
+      sceneDurationMs,
+      rest,
+      exitDuration > 0 ? "linear" : undefined
+    ),
+  ]
+
+  if (exitDuration > 0 && exitStartMs > enterEndMs + KEYFRAME_SNAP_MS) {
+    keyframes.push(
+      makeKeyframe(exitStartMs, sceneDurationMs, rest, "ease-in-out"),
+      makeKeyframe(endMs, sceneDurationMs, exitTransform)
+    )
+  }
+
+  // Deduplicate identical snapped timestamps while keeping order.
+  return dedupeKeyframes(keyframes)
 }

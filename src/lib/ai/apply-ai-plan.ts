@@ -1,6 +1,7 @@
 import { db } from "@/lib/database/db"
 import { deleteProject, createProject } from "@/lib/database/project-service"
 import type { Asset, Scene, VideoRatio } from "@/lib/database/types"
+import { DEFAULT_BACKGROUND_OVERLAY } from "@/lib/scene-backgrounds"
 import { getDefaultCanvasSize } from "@/lib/scene-meta"
 
 import {
@@ -125,6 +126,7 @@ export async function applyAiPlanToProject(
         let voiceoverCount = 0
 
         for (const [index, entry] of prepared.entries()) {
+          const backgroundPresetId = entry.scene.backgroundPresetId
           const scene: Scene = {
             id: entry.sceneId,
             projectId,
@@ -133,6 +135,11 @@ export async function applyAiPlanToProject(
             order: nextOrder + index,
             duration: entry.scene.durationSeconds,
             backgroundColor: entry.scene.backgroundColor,
+            backgroundMode: backgroundPresetId ? "preset" : "solid",
+            backgroundPresetId,
+            backgroundOverlay:
+              entry.scene.backgroundOverlay ?? DEFAULT_BACKGROUND_OVERLAY,
+            cameraMotion: entry.scene.cameraMotion ?? "none",
             canvasWidth: canvas.width,
             canvasHeight: canvas.height,
             createdAt: now,

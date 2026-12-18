@@ -1,4 +1,7 @@
 import {
+  DEFAULT_BACKGROUND_OVERLAY,
+} from "../scene-backgrounds";
+import {
   DEFAULT_SCENE_BACKGROUND,
   DEFAULT_SCENE_DURATION,
   MAX_SCENE_DURATION,
@@ -98,6 +101,9 @@ export async function createScene(data: CreateSceneInput): Promise<string> {
       order: lastOrder + 1,
       duration,
       backgroundColor,
+      backgroundMode: "solid",
+      backgroundOverlay: DEFAULT_BACKGROUND_OVERLAY,
+      cameraMotion: "none",
       canvasWidth: canvas.width,
       canvasHeight: canvas.height,
       createdAt: now,

@@ -5,6 +5,8 @@ import { ImageOff } from "lucide-react"
 import { cn } from "cn"
 
 import { useAssetPreviewUrl } from "@/hooks/use-asset-preview-url"
+import { CanvasCharacter } from "@/components/dashboard/canvas-character"
+import { SceneBackground } from "@/components/dashboard/scene-background"
 import {
   MAX_POSITION_FRACTION,
   MIN_CLIP_DURATION_MS,
@@ -25,10 +27,17 @@ import type {
   Asset,
   CaptionTextAlign,
   SceneAudioElement,
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
   SceneCaptionElement,
   SceneElement,
   SceneVideoElement,
 } from "@/lib/database/types"
+import {
+  evaluateCameraAtTime,
+  resolveSceneBackgroundSettings,
+} from "@/lib/scene-backgrounds"
 import {
   MAX_FONT_SIZE_RATIO,
   MIN_ELEMENT_SIZE,
@@ -44,6 +53,11 @@ interface SceneEditorCanvasProps {
   canvasWidth: number
   canvasHeight: number
   backgroundColor: string
+  backgroundMode?: SceneBackgroundMode
+  backgroundPresetId?: SceneBackgroundPresetId
+  backgroundAssetId?: string
+  backgroundOverlay?: number
+  cameraMotion?: SceneCameraMotion
   elements: SceneElement[]
   assetsById: Map<string, Asset>
   selectedId: string | null
@@ -861,12 +875,87 @@ function CanvasElement({
             ) * 100}cqw`,
             fontWeight: element.fontWeight,
             lineHeight: 1.15,
+            textAlign: element.textAlign ?? "left",
             whiteSpace: "pre-wrap",
             overflowWrap: "break-word",
+            ...(element.backgroundEnabled
+              ? {
+                  backgroundColor: hexToRgba(
+                    element.backgroundColor ?? "#0f172a",
+                    0.88
+                  ),
+                  borderRadius: "0.35em",
+                  padding: "0.24em 0.52em",
+                  boxShadow: "0 4px 14px rgba(15, 23, 42, 0.22)",
+                }
+              : {}),
           }}
         >
           {element.text || " "}
         </div>
+      </div>
+    )
+  }
+
+  if (element.type === "character") {
+    return (
+      <div
+        role="button"
+        tabIndex={-1}
+        aria-label={`Character element: ${element.characterId}`}
+        aria-pressed={selected}
+        onPointerDown={beginDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        className={cn(
+          "group absolute touch-none rounded-sm outline-none select-none",
+          readOnly
+            ? "cursor-default"
+            : locked
+              ? "cursor-pointer"
+              : "cursor-move",
+          selectionClass
+        )}
+        style={{
+          left: `${evaluated.x * 100}%`,
+          top: `${evaluated.y * 100}%`,
+          width: `${element.width * 100}%`,
+          height: `${element.height * 100}%`,
+          transform: transformCss,
+          transformOrigin: "center center",
+        }}
+      >
+        <CanvasCharacter
+          characterId={element.characterId}
+          pose={element.pose}
+          expression={element.expression}
+          facing={element.facing}
+          effect={element.effect}
+          talking={element.talking}
+          speechBubble={element.speechBubble}
+          playheadMs={playheadMs}
+          opacity={evaluated.opacity}
+          seed={element.zIndex ?? 0}
+        />
+
+        {selected && !isPlaying && !locked && !readOnly ? (
+          <span
+            role="presentation"
+            aria-hidden="true"
+            onPointerDown={beginResize}
+            onPointerMove={moveResize}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            className="absolute -right-1.5 -bottom-1.5 size-3.5 cursor-se-resize touch-none rounded-sm border border-white bg-indigo-600 shadow-sm"
+          />
+        ) : null}
+
+        {selected && !isPlaying && !readOnly ? (
+          <span className="absolute top-1 left-1 rounded bg-rose-600/90 px-1 py-0.5 text-[9px] font-medium text-white">
+            Character
+          </span>
+        ) : null}
       </div>
     )
   }
@@ -1009,6 +1098,11 @@ export function SceneEditorCanvas({
   canvasWidth,
   canvasHeight,
   backgroundColor,
+  backgroundMode,
+  backgroundPresetId,
+  backgroundAssetId,
+  backgroundOverlay,
+  cameraMotion,
   elements,
   assetsById,
   selectedId,
@@ -1028,6 +1122,22 @@ export function SceneEditorCanvas({
   const safeHeight = Math.max(1, Math.round(canvasHeight))
   const stageWidth = `min(100cqw, calc(100cqh * ${safeWidth} / ${safeHeight}))`
   const soloActive = hasSoloedMedia(elements)
+  const background = resolveSceneBackgroundSettings({
+    backgroundColor,
+    backgroundMode,
+    backgroundPresetId,
+    backgroundAssetId,
+    backgroundOverlay,
+    cameraMotion,
+  })
+  const backgroundAsset = background.imageAssetId
+    ? (assetsById.get(background.imageAssetId) ?? null)
+    : null
+  const camera = evaluateCameraAtTime(
+    background.cameraMotion,
+    playheadMs,
+    sceneDurationMs
+  )
 
   function focusCanvas() {
     stageRef.current?.focus({ preventScroll: true })
@@ -1066,7 +1176,12 @@ export function SceneEditorCanvas({
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onPointerDown={(event) => {
-          if (!readOnly && event.target === event.currentTarget) {
+          const target = event.target as HTMLElement
+          if (
+            !readOnly &&
+            (target === event.currentTarget ||
+              target.dataset.canvasCamera === "true")
+          ) {
             onSelect(null)
           }
         }}
@@ -1079,50 +1194,67 @@ export function SceneEditorCanvas({
           touchAction: "none",
         }}
       >
-        {elements.map((element) => {
-          if (!isElementVisible(element) || element.type === "audio") {
-            return null
-          }
+        <SceneBackground
+          mode={background.mode}
+          backgroundColor={background.backgroundColor}
+          presetId={background.presetId ?? undefined}
+          imageAsset={backgroundAsset}
+          overlay={background.overlay}
+        />
 
-          const evaluated = evaluateElementAtTime(
-            element,
-            playheadMs,
-            sceneDurationMs
-          )
+        <div
+          data-canvas-camera="true"
+          className="absolute inset-0"
+          style={{
+            transform: `translate(${camera.translateXPercent}%, ${camera.translateYPercent}%) scale(${camera.scale})`,
+            transformOrigin: "center center",
+          }}
+        >
+          {elements.map((element) => {
+            if (!isElementVisible(element) || element.type === "audio") {
+              return null
+            }
 
-          if (!evaluated.visible) {
-            return null
-          }
+            const evaluated = evaluateElementAtTime(
+              element,
+              playheadMs,
+              sceneDurationMs
+            )
 
-          return (
-            <CanvasElement
-              key={element.id}
-              element={element}
-              evaluated={evaluated}
-              asset={
-                element.type === "image" || element.type === "video"
-                  ? (assetsById.get(element.assetId) ?? null)
-                  : null
-              }
-              selected={element.id === selectedId}
-              isPlaying={isPlaying}
-              readOnly={readOnly}
-              playheadMs={playheadMs}
-              sceneDurationMs={sceneDurationMs}
-              canvasWidth={safeWidth}
-              canvasHeight={safeHeight}
-              soloActive={soloActive}
-              onSelect={(id) => {
-                onSelect(id)
-                focusCanvas()
-              }}
-              onChange={onChange}
-              onFocusCanvas={focusCanvas}
-              onBeginGesture={onBeginGesture}
-              onEndGesture={onEndGesture}
-            />
-          )
-        })}
+            if (!evaluated.visible) {
+              return null
+            }
+
+            return (
+              <CanvasElement
+                key={element.id}
+                element={element}
+                evaluated={evaluated}
+                asset={
+                  element.type === "image" || element.type === "video"
+                    ? (assetsById.get(element.assetId) ?? null)
+                    : null
+                }
+                selected={element.id === selectedId}
+                isPlaying={isPlaying}
+                readOnly={readOnly}
+                playheadMs={playheadMs}
+                sceneDurationMs={sceneDurationMs}
+                canvasWidth={safeWidth}
+                canvasHeight={safeHeight}
+                soloActive={soloActive}
+                onSelect={(id) => {
+                  onSelect(id)
+                  focusCanvas()
+                }}
+                onChange={onChange}
+                onFocusCanvas={focusCanvas}
+                onBeginGesture={onBeginGesture}
+                onEndGesture={onEndGesture}
+              />
+            )
+          })}
+        </div>
 
         {elements.length === 0 && !readOnly ? (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 p-6 text-center">

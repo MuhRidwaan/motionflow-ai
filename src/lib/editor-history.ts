@@ -1,4 +1,9 @@
-import type { SceneElement } from "./database/types"
+import type {
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
+  SceneElement,
+} from "./database/types"
 
 /** Maximum number of undo steps kept for one editor session. */
 export const HISTORY_LIMIT = 50
@@ -10,6 +15,11 @@ export const HISTORY_LIMIT = 50
 export interface EditorDocument {
   elements: SceneElement[]
   backgroundColor: string
+  backgroundMode?: SceneBackgroundMode
+  backgroundPresetId?: SceneBackgroundPresetId
+  backgroundAssetId?: string
+  backgroundOverlay?: number
+  cameraMotion?: SceneCameraMotion
   canvasWidth: number
   canvasHeight: number
   durationSeconds: number

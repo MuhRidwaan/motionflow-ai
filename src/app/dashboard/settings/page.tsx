@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 
 import { AiProviderSettings } from "@/components/dashboard/ai-provider-settings"
+import { VoiceEngineSettings } from "@/components/dashboard/voice-engine-settings"
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -18,6 +19,8 @@ export default function SettingsPage() {
           providers, and keep a few keys ready for when a quota runs out.
         </p>
       </div>
+
+      <VoiceEngineSettings />
 
       <AiProviderSettings />
     </div>

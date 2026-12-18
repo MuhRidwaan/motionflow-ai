@@ -30,6 +30,10 @@ import {
 import type { ProjectScenesStatus } from "@/hooks/use-project-scenes"
 import type { MoveSceneDirection } from "@/lib/database/scene-service"
 import type { Scene } from "@/lib/database/types"
+import {
+  describeSceneBackground,
+  resolveSceneBackgroundPreviewStyle,
+} from "@/lib/scene-backgrounds"
 import { formatSceneDuration } from "@/lib/scene-meta"
 
 const listGrid =
@@ -163,6 +167,8 @@ function SceneRow({
   onMove,
 }: SceneRowProps) {
   const position = scene.order + 1
+  const backgroundSwatchStyle = resolveSceneBackgroundPreviewStyle(scene)
+  const backgroundLabel = describeSceneBackground(scene)
 
   return (
     <div
@@ -215,9 +221,9 @@ function SceneRow({
               <span
                 aria-hidden="true"
                 className="size-2.5 rounded-full border border-black/10"
-                style={{ backgroundColor: scene.backgroundColor }}
+                style={backgroundSwatchStyle}
               />
-              {scene.backgroundColor}
+              {backgroundLabel}
             </Badge>
           </div>
         </div>
@@ -231,10 +237,10 @@ function SceneRow({
       <div className="hidden items-center gap-2 md:flex">
         <span
           className="size-5 shrink-0 rounded-md border border-border"
-          style={{ backgroundColor: scene.backgroundColor }}
+          style={backgroundSwatchStyle}
         />
-        <span className="font-mono text-xs text-muted-foreground">
-          {scene.backgroundColor}
+        <span className="truncate font-mono text-xs text-muted-foreground">
+          {backgroundLabel}
         </span>
       </div>
 

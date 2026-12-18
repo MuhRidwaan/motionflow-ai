@@ -14,6 +14,7 @@ import {
   Redo2,
   RefreshCw,
   Save,
+  Smile,
   Sparkles,
   TriangleAlert,
   Type,
@@ -58,6 +59,7 @@ import {
 } from "@/lib/ai/ai-generation"
 import { createAiVoiceoverAsset, deleteAiVoiceoverAsset } from "@/lib/ai/voiceover-asset"
 import {
+  buildPresetKeyframes,
   clampElementTimingForDuration,
   resolveSceneDurationMs,
 } from "@/lib/animation"
@@ -77,11 +79,20 @@ import type {
   Asset,
   Project,
   Scene,
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
   SceneCaptionElement,
   SceneElement,
 } from "@/lib/database/types"
 import type { EditorDocument, EditorDocumentUpdater } from "@/lib/editor-history"
 import { getErrorMessage } from "@/lib/errors"
+import {
+  DEFAULT_BACKGROUND_OVERLAY,
+  DEFAULT_SCENE_BACKGROUND_PRESET_ID,
+  isSceneBackgroundPresetId,
+  resolveSceneBackgroundSettings,
+} from "@/lib/scene-backgrounds"
 import {
   MAX_CANVAS_SIZE,
   MIN_CANVAS_SIZE,
@@ -92,6 +103,7 @@ import {
 import {
   clamp,
   createAudioElement,
+  createCharacterElement,
   createImageElement,
   createTextElement,
   createVideoElement,
@@ -220,6 +232,7 @@ function SceneEditorWorkspace({
 }: SceneEditorWorkspaceProps) {
   const router = useRouter()
   const initialCanvas = resolveSceneCanvasSize(scene, project.videoRatio)
+  const initialBackground = resolveSceneBackgroundSettings(scene)
   const {
     store: historyStore,
     document: editorDocument,
@@ -236,6 +249,11 @@ function SceneEditorWorkspace({
   } = useEditorHistory(() => ({
     elements: normalizeLayerStack(initialElements),
     backgroundColor: scene.backgroundColor,
+    backgroundMode: initialBackground.mode,
+    backgroundPresetId: initialBackground.presetId ?? undefined,
+    backgroundAssetId: initialBackground.imageAssetId ?? undefined,
+    backgroundOverlay: initialBackground.overlay,
+    cameraMotion: initialBackground.cameraMotion,
     canvasWidth: initialCanvas.width,
     canvasHeight: initialCanvas.height,
     durationSeconds: scene.duration,
@@ -243,6 +261,11 @@ function SceneEditorWorkspace({
   const {
     elements,
     backgroundColor,
+    backgroundMode = "solid",
+    backgroundPresetId,
+    backgroundAssetId,
+    backgroundOverlay = DEFAULT_BACKGROUND_OVERLAY,
+    cameraMotion = "none",
     canvasWidth,
     canvasHeight,
     durationSeconds,
@@ -277,6 +300,10 @@ function SceneEditorWorkspace({
 
   const assetsById = useMemo(
     () => new Map(localAssets.map((asset) => [asset.id, asset])),
+    [localAssets]
+  )
+  const imageAssets = useMemo(
+    () => localAssets.filter((asset) => asset.type === "image"),
     [localAssets]
   )
 
@@ -617,6 +644,35 @@ function SceneEditorWorkspace({
     setSelectedId(element.id)
   }
 
+  function handleAddCharacter() {
+    const baseElement = createCharacterElement({
+      projectId,
+      sceneId: scene.id,
+      sceneDurationMs,
+      characterId: "raka",
+      pose: "lambai",
+      expression: "senang",
+      facing: "front",
+      effect: "kilau",
+      talking: true,
+    })
+    const element: SceneElement = {
+      ...baseElement,
+      keyframes: buildPresetKeyframes(baseElement, "pop-bounce", sceneDurationMs, {
+        holdAtEnd: true,
+      }),
+    }
+
+    commitChange((previous) => ({
+      ...previous,
+      elements: [
+        ...previous.elements,
+        { ...element, zIndex: previous.elements.length },
+      ],
+    }))
+    setSelectedId(element.id)
+  }
+
   function handleAddCaption() {
     const element = createCaptionElement({
       projectId,
@@ -731,6 +787,12 @@ function SceneEditorWorkspace({
       })
     }
 
+    const aiBackgroundPresetId =
+      generated.backgroundPresetId &&
+      isSceneBackgroundPresetId(generated.backgroundPresetId)
+        ? generated.backgroundPresetId
+        : undefined
+
     try {
       commitChange((previous) => {
         const baseIndex = previous.elements.length
@@ -748,6 +810,15 @@ function SceneEditorWorkspace({
 
         return {
           ...previous,
+          backgroundColor: generated.backgroundColor,
+          backgroundMode: aiBackgroundPresetId ? "preset" : "solid",
+          backgroundPresetId: aiBackgroundPresetId,
+          backgroundAssetId: undefined,
+          backgroundOverlay:
+            generated.backgroundOverlay ??
+            previous.backgroundOverlay ??
+            DEFAULT_BACKGROUND_OVERLAY,
+          cameraMotion: generated.cameraMotion ?? "none",
           elements: [...previous.elements, ...appended],
         }
       })
@@ -940,6 +1011,66 @@ function SceneEditorWorkspace({
     }))
   }
 
+  function handleBackgroundModeChange(mode: SceneBackgroundMode) {
+    commitChange((previous) => {
+      if (mode === "preset") {
+        return {
+          ...previous,
+          backgroundMode: mode,
+          backgroundPresetId:
+            previous.backgroundPresetId ?? DEFAULT_SCENE_BACKGROUND_PRESET_ID,
+        }
+      }
+
+      return { ...previous, backgroundMode: mode }
+    })
+  }
+
+  function handleBackgroundPresetChange(presetId: SceneBackgroundPresetId) {
+    commitChange((previous) => ({
+      ...previous,
+      backgroundMode: "preset",
+      backgroundPresetId: presetId,
+    }))
+  }
+
+  async function handleBackgroundAssetChange(assetId: string | null) {
+    if (!assetId) {
+      commitChange((previous) => ({
+        ...previous,
+        backgroundAssetId: undefined,
+      }))
+      return
+    }
+
+    try {
+      const verified = await verifyImageAssetAvailable(projectId, assetId)
+      commitChange((previous) => ({
+        ...previous,
+        backgroundMode: "image",
+        backgroundAssetId: verified.id,
+      }))
+    } catch (error) {
+      setSaveError(
+        getErrorMessage(error, "Unable to use that image as the background.")
+      )
+    }
+  }
+
+  function handleBackgroundOverlayChange(overlay: number) {
+    applyChange((previous) => ({
+      ...previous,
+      backgroundOverlay: overlay,
+    }))
+  }
+
+  function handleCameraMotionChange(motion: SceneCameraMotion) {
+    commitChange((previous) => ({
+      ...previous,
+      cameraMotion: motion,
+    }))
+  }
+
   async function handleSave(): Promise<boolean> {
     if (saving) {
       return false
@@ -977,14 +1108,25 @@ function SceneEditorWorkspace({
         projectId,
         sceneId: scene.id,
         backgroundColor,
+        backgroundMode,
+        backgroundPresetId: backgroundPresetId ?? null,
+        backgroundAssetId: backgroundAssetId ?? null,
+        backgroundOverlay,
+        cameraMotion,
         canvasWidth,
         canvasHeight,
         duration: durationSeconds,
         elements,
       })
+      const savedBackground = resolveSceneBackgroundSettings(saved.scene)
       const savedDocument: EditorDocument = {
         elements: saved.elements,
         backgroundColor: saved.scene.backgroundColor,
+        backgroundMode: savedBackground.mode,
+        backgroundPresetId: savedBackground.presetId ?? undefined,
+        backgroundAssetId: savedBackground.imageAssetId ?? undefined,
+        backgroundOverlay: savedBackground.overlay,
+        cameraMotion: savedBackground.cameraMotion,
         canvasWidth: saved.scene.canvasWidth ?? canvasWidth,
         canvasHeight: saved.scene.canvasHeight ?? canvasHeight,
         durationSeconds: saved.scene.duration,
@@ -1077,6 +1219,11 @@ function SceneEditorWorkspace({
                 ...item,
                 duration: durationSeconds,
                 backgroundColor,
+                backgroundMode,
+                backgroundPresetId,
+                backgroundAssetId,
+                backgroundOverlay,
+                cameraMotion,
                 canvasWidth,
                 canvasHeight,
               }
@@ -1097,6 +1244,7 @@ function SceneEditorWorkspace({
 
       const prepared = orderedScenes.map<ProjectPreviewScene>((item, index) => {
         const canvas = resolveSceneCanvasSize(item, project.videoRatio)
+        const itemBackground = resolveSceneBackgroundSettings(item)
 
         return {
           id: item.id,
@@ -1106,6 +1254,11 @@ function SceneEditorWorkspace({
           canvasWidth: canvas.width,
           canvasHeight: canvas.height,
           backgroundColor: item.backgroundColor,
+          backgroundMode: itemBackground.mode,
+          backgroundPresetId: itemBackground.presetId ?? undefined,
+          backgroundAssetId: itemBackground.imageAssetId ?? undefined,
+          backgroundOverlay: itemBackground.overlay,
+          cameraMotion: itemBackground.cameraMotion,
           elements: normalizeLayerStack(elementsByScene[index]),
         }
       })
@@ -1253,6 +1406,16 @@ function SceneEditorWorkspace({
                 type="button"
                 variant="outline"
                 size="lg"
+                onClick={handleAddCharacter}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Smile className="size-3.5 text-rose-600" />
+                Add Character
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
                 onClick={handleAddCaption}
                 className="h-8 gap-1.5 px-3 text-xs"
               >
@@ -1307,6 +1470,11 @@ function SceneEditorWorkspace({
               canvasWidth={canvasWidth}
               canvasHeight={canvasHeight}
               backgroundColor={backgroundColor}
+              backgroundMode={backgroundMode}
+              backgroundPresetId={backgroundPresetId}
+              backgroundAssetId={backgroundAssetId}
+              backgroundOverlay={backgroundOverlay}
+              cameraMotion={cameraMotion}
               elements={elements}
               assetsById={assetsById}
               selectedId={activeSelectedId}
@@ -1334,11 +1502,13 @@ function SceneEditorWorkspace({
                   ? "Text Properties"
                   : selectedElement.type === "caption"
                     ? "Caption Properties"
-                    : selectedElement.type === "video"
-                      ? "Video Properties"
-                      : selectedElement.type === "audio"
-                        ? "Audio Properties"
-                        : "Image Properties"
+                    : selectedElement.type === "character"
+                      ? "Character Properties"
+                      : selectedElement.type === "video"
+                        ? "Video Properties"
+                        : selectedElement.type === "audio"
+                          ? "Audio Properties"
+                          : "Image Properties"
                 : "Scene Settings"}
             </h2>
             {selectedElement ? (
@@ -1378,9 +1548,22 @@ function SceneEditorWorkspace({
                 </p>
                 <SceneCanvasSettings
                   backgroundColor={backgroundColor}
+                  backgroundMode={backgroundMode}
+                  backgroundPresetId={backgroundPresetId}
+                  backgroundAssetId={backgroundAssetId}
+                  backgroundOverlay={backgroundOverlay}
+                  cameraMotion={cameraMotion}
+                  imageAssets={imageAssets}
                   canvasWidth={canvasWidth}
                   canvasHeight={canvasHeight}
                   onBackgroundColorChange={handleBackgroundColorChange}
+                  onBackgroundModeChange={handleBackgroundModeChange}
+                  onBackgroundPresetChange={handleBackgroundPresetChange}
+                  onBackgroundAssetChange={(assetId) => {
+                    void handleBackgroundAssetChange(assetId)
+                  }}
+                  onBackgroundOverlayChange={handleBackgroundOverlayChange}
+                  onCameraMotionChange={handleCameraMotionChange}
                   onCanvasSizeChange={handleCanvasSizeChange}
                   onEditStart={beginFieldSession}
                   onEditEnd={endFieldSession}

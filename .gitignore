@@ -37,6 +37,9 @@ yarn-error.log*
 # local runtime data (AI provider keys, etc.)
 /.data/
 
+# neural TTS runtime assets copied from node_modules (run: npm run assets:piper)
+/public/piper-tts/
+
 # vercel
 .vercel
 

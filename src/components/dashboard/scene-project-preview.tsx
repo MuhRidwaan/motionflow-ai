@@ -17,7 +17,13 @@ import {
 import { SceneEditorCanvas } from "@/components/dashboard/scene-editor-canvas"
 import { Button } from "@/components/ui/button"
 import { formatTimelineSeconds } from "@/lib/animation"
-import type { Asset, SceneElement } from "@/lib/database/types"
+import type {
+  Asset,
+  SceneBackgroundMode,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
+  SceneElement,
+} from "@/lib/database/types"
 
 /**
  * One scene prepared for full project playback. The current scene may include
@@ -32,6 +38,11 @@ export interface ProjectPreviewScene {
   canvasWidth: number
   canvasHeight: number
   backgroundColor: string
+  backgroundMode?: SceneBackgroundMode
+  backgroundPresetId?: SceneBackgroundPresetId
+  backgroundAssetId?: string
+  backgroundOverlay?: number
+  cameraMotion?: SceneCameraMotion
   elements: SceneElement[]
 }
 
@@ -382,6 +393,11 @@ function ProjectPreviewPlayer({
           canvasWidth={activeScene.canvasWidth}
           canvasHeight={activeScene.canvasHeight}
           backgroundColor={activeScene.backgroundColor}
+          backgroundMode={activeScene.backgroundMode}
+          backgroundPresetId={activeScene.backgroundPresetId}
+          backgroundAssetId={activeScene.backgroundAssetId}
+          backgroundOverlay={activeScene.backgroundOverlay}
+          cameraMotion={activeScene.cameraMotion}
           elements={activeScene.elements}
           assetsById={assetsById}
           selectedId={null}

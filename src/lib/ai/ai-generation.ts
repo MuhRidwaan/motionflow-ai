@@ -1,6 +1,11 @@
 import { z } from "zod"
 
-import { MIN_CLIP_DURATION_MS } from "@/lib/animation"
+import {
+  ANIMATION_PRESET_IDS,
+  MIN_CLIP_DURATION_MS,
+  buildPresetKeyframes,
+  type AnimationPresetId,
+} from "@/lib/animation"
 import {
   buildCaptionCuesFromTranscript,
   createCaptionElement,
@@ -8,15 +13,31 @@ import {
 import type {
   Asset,
   CaptionAnimationStyle,
+  CharacterEffect,
+  CharacterExpression,
+  CharacterFacing,
+  CharacterId,
+  CharacterPose,
   SceneAudioElement,
+  SceneBackgroundPresetId,
+  SceneCameraMotion,
+  SceneCharacterElement,
   SceneElement,
   SceneTextElement,
 } from "@/lib/database/types"
 import { getErrorMessage } from "@/lib/errors"
+import {
+  DEFAULT_BACKGROUND_OVERLAY,
+  MAX_BACKGROUND_OVERLAY,
+  SCENE_BACKGROUND_PRESET_IDS,
+  SCENE_CAMERA_MOTION_IDS,
+  getSceneBackgroundPreset,
+} from "@/lib/scene-backgrounds"
 import { MAX_SCENE_DURATION } from "@/lib/scene-meta"
 import {
   clamp as clampNumber,
   createAudioElement,
+  createCharacterElement,
   createTextElement,
 } from "@/lib/scene-editor"
 
@@ -47,6 +68,93 @@ const captionAnimationStyleSchema = z.enum([
   "highlight",
   "word-by-word",
 ])
+const titleAnimationSchema = z.enum(ANIMATION_PRESET_IDS)
+const backgroundPresetIdSchema = z.enum(SCENE_BACKGROUND_PRESET_IDS)
+const cameraMotionSchema = z.enum(SCENE_CAMERA_MOTION_IDS)
+const characterIdSchema = z.enum([
+  "raka",
+  "nadia",
+  "ridwan",
+  "bimo",
+  "dimas",
+  "sari",
+  "tika",
+  "ayah",
+  "ibu",
+  "guru",
+  "bu_guru",
+  "kakek",
+  "adik",
+  "fatih",
+  "fatih_kid",
+  "fatih_old",
+  "baby",
+  "murad",
+  "ulama",
+  "vizier",
+  "janissary",
+  "janissary_2",
+  "sailor",
+  "guard",
+])
+const characterPoseSchema = z.enum([
+  "diam",
+  "lambai",
+  "tunjuk",
+  "tunjuk_atas",
+  "ide",
+  "jempol",
+  "sorak",
+  "mikir",
+  "kaget",
+  "sedih",
+  "marah",
+  "jalan",
+  "lari",
+  "duduk",
+])
+const characterExpressionSchema = z.enum([
+  "senang",
+  "tenang",
+  "tertawa",
+  "kaget",
+  "marah",
+  "mikir",
+  "sedih",
+  "malu",
+  "semangat",
+  "panik",
+  "bangga",
+  "jahil",
+  "cemas",
+  "terpana",
+])
+const characterFacingSchema = z.enum(["front", "left", "right"])
+const characterEffectSchema = z.enum([
+  "none",
+  "tanda_seru",
+  "tanya",
+  "bohlam",
+  "hati",
+  "kilau",
+  "zzz",
+  "keringat",
+  "bintang",
+  "not",
+])
+export const aiGeneratedCharacterSchema = z
+  .object({
+    characterId: characterIdSchema,
+    pose: characterPoseSchema,
+    expression: characterExpressionSchema,
+    facing: characterFacingSchema.default("front"),
+    effect: characterEffectSchema.default("none"),
+    talking: z.boolean().default(true),
+    speechBubble: z.string().trim().max(140).optional(),
+    /** Keyframe motion preset applied to the character layer. */
+    animation: titleAnimationSchema.optional(),
+  })
+  .strict()
 const toneSchema = z.enum(["clear", "energetic", "cinematic"])
 
 export type AiGenerationTone = z.infer<typeof toneSchema>
@@ -103,11 +211,23 @@ export const aiGeneratedSceneSchema = z
       .min(0.5)
       .max(MAX_SCENE_DURATION),
     backgroundColor: hexColorSchema,
+    /** Optional preset backdrop (gradient, pattern, or vector scene). */
+    backgroundPresetId: backgroundPresetIdSchema.optional(),
+    backgroundOverlay: z
+      .number()
+      .finite()
+      .min(0)
+      .max(MAX_BACKGROUND_OVERLAY)
+      .optional(),
+    /** Slow whole-frame camera move during playback. */
+    cameraMotion: cameraMotionSchema.optional(),
     /** Narration used for the voiceover. Empty means "no voiceover". */
     narration: z.string().trim().max(600).default(""),
     /** Optional narration window; applied only when narration is present. */
     narrationStartSeconds: z.number().finite().min(0).optional(),
     narrationEndSeconds: z.number().finite().min(0).optional(),
+    titleAnimation: titleAnimationSchema.optional(),
+    character: aiGeneratedCharacterSchema.optional(),
     elements: z
       .array(aiGeneratedElementSchema)
       .min(1)
@@ -187,8 +307,15 @@ export const aiGenerationRequestSchema = z
       .default(AI_GENERATION_DEFAULT_DURATION_SECONDS),
     includeCaptions: z.boolean().default(true),
     includeVoiceover: z.boolean().default(false),
+    includeCharacter: z.boolean().default(true),
+    characterId: z.union([z.literal("auto"), characterIdSchema]).default("auto"),
+    titleAnimation: z
+      .union([z.literal("auto"), titleAnimationSchema])
+      .default("auto"),
   })
   .strict()
+
+export type AiGeneratedCharacter = z.infer<typeof aiGeneratedCharacterSchema>
 
 export type AiGeneratedElement = z.infer<typeof aiGeneratedElementSchema>
 export type AiGeneratedScene = z.infer<typeof aiGeneratedSceneSchema>
@@ -201,13 +328,17 @@ export interface AiGenerationResult {
   notice: string
 }
 
-const palette = [
-  { background: "#0f172a", accent: "#facc15" },
-  { background: "#1e1b4b", accent: "#a5b4fc" },
-  { background: "#042f2e", accent: "#5eead4" },
-  { background: "#3b0764", accent: "#f0abfc" },
-  { background: "#431407", accent: "#fdba74" },
-] as const
+export const AI_SCENE_PALETTE: ReadonlyArray<{
+  background: string
+  accent: string
+  backgroundPresetId: SceneBackgroundPresetId
+}> = [
+  { background: "#0f172a", accent: "#facc15", backgroundPresetId: "midnight" },
+  { background: "#1e1b4b", accent: "#a5b4fc", backgroundPresetId: "aurora" },
+  { background: "#042f2e", accent: "#5eead4", backgroundPresetId: "ocean" },
+  { background: "#3b0764", accent: "#f0abfc", backgroundPresetId: "twilight" },
+  { background: "#431407", accent: "#fdba74", backgroundPresetId: "sunset" },
+]
 
 const durationTokenPattern =
   /\b\d+(?:[.,]\d+)?\s*(?:-|–)?\s*(?:seconds?|secs?|minutes?|mins?|detik|menit|s)\b/gi
@@ -1069,7 +1200,7 @@ function selectNarrationLines(
   return [lines[0]]
 }
 
-function limitText(value: string, maxLength: number): string {
+export function limitText(value: string, maxLength: number): string {
   const normalized = value.trim().replace(/\s+/g, " ")
 
   if (normalized.length <= maxLength) {
@@ -1087,7 +1218,7 @@ function lowerFirst(value: string): string {
   return value.charAt(0).toLowerCase() + value.slice(1)
 }
 
-function toSeconds(ms: number): number {
+export function toSeconds(ms: number): number {
   return Math.round(ms / 10) / 100
 }
 
@@ -1107,6 +1238,183 @@ function dedupe(values: string[]): string[] {
   }
 
   return result
+}
+
+export function resolveTitleAnimationForTone(
+  tone: AiGenerationTone,
+  requested: "auto" | AnimationPresetId = "auto"
+): AnimationPresetId {
+  if (requested !== "auto") {
+    return requested
+  }
+
+  if (tone === "energetic") {
+    return "pop-bounce"
+  }
+
+  if (tone === "cinematic") {
+    return "zoom-in"
+  }
+
+  return "slide-up"
+}
+
+export function resolvePrimaryCharacterId(
+  prompt: string,
+  requested: "auto" | CharacterId = "auto"
+): CharacterId {
+  if (requested !== "auto") {
+    return requested
+  }
+
+  const lower = prompt.toLowerCase()
+
+  if (/\b(?:nadia|hijab|muslimah|perempuan|wanita|cewek|ibu)\b/.test(lower)) {
+    return "nadia"
+  }
+
+  if (/\b(?:ridwan|peci|ustadz|islami|keuangan|edukasi|inflasi|sejarah)\b/.test(lower)) {
+    return "ridwan"
+  }
+
+  if (/\b(?:dimas|kacamata|sains|teknologi|coding|ai|belajar)\b/.test(lower)) {
+    return "dimas"
+  }
+
+  return "raka"
+}
+
+const characterAnimationPools: Record<
+  AiGenerationTone,
+  ReadonlyArray<AnimationPresetId>
+> = {
+  clear: [
+    "zoom-in-out",
+    "float",
+    "pan-left",
+    "zoom-out",
+    "pan-right",
+    "pop-bounce",
+  ],
+  energetic: [
+    "pop-bounce",
+    "zoom-in-out",
+    "pan-right",
+    "zoom-out",
+    "float",
+    "pan-left",
+  ],
+  cinematic: [
+    "zoom-in-out",
+    "float",
+    "zoom-out",
+    "zoom-in",
+    "pan-left",
+    "pan-right",
+  ],
+}
+
+export function resolveAiCameraMotionForScene(
+  tone: AiGenerationTone,
+  sceneIndex: number,
+  totalScenes: number
+): SceneCameraMotion {
+  if (tone === "cinematic") {
+    return sceneIndex % 2 === 0 ? "ken-burns" : "zoom-in"
+  }
+
+  if (tone === "energetic") {
+    const motions: ReadonlyArray<SceneCameraMotion> = [
+      "pan-right",
+      "zoom-in",
+      "pan-left",
+      "zoom-out",
+    ]
+    return motions[sceneIndex % motions.length]
+  }
+
+  if (totalScenes === 1) {
+    return "zoom-in"
+  }
+
+  const motions: ReadonlyArray<SceneCameraMotion> = [
+    "zoom-in",
+    "ken-burns",
+    "pan-left",
+    "pan-right",
+    "zoom-out",
+  ]
+  return motions[sceneIndex % motions.length]
+}
+
+export function buildAiCharacterForScene(input: {
+  characterId: CharacterId
+  sceneIndex: number
+  totalScenes: number
+  intent?: NarrativeIntent
+  tone?: AiGenerationTone
+  talking: boolean
+}): AiGeneratedCharacter {
+  const { characterId, sceneIndex, totalScenes, intent, tone, talking } = input
+  const isFirst = sceneIndex === 0
+  const isLast = totalScenes > 1 && sceneIndex === totalScenes - 1
+  const animationPool = characterAnimationPools[tone ?? "clear"]
+  const animation =
+    animationPool[(sceneIndex + (isLast ? 1 : 0)) % animationPool.length] ??
+    "pop-bounce"
+
+  let pose: CharacterPose = "lambai"
+  let expression: CharacterExpression = "senang"
+  let effect: CharacterEffect = "kilau"
+  let facing: CharacterFacing = "front"
+
+  if (isFirst) {
+    if (intent === "why" || intent === "what") {
+      pose = "mikir"
+      expression = "mikir"
+      effect = "tanya"
+    } else if (intent === "benefits") {
+      pose = "jempol"
+      expression = "semangat"
+      effect = "kilau"
+    } else {
+      pose = "lambai"
+      expression = tone === "energetic" ? "semangat" : "senang"
+      effect = "kilau"
+    }
+  } else if (isLast) {
+    pose = tone === "cinematic" ? "jempol" : "sorak"
+    expression = tone === "cinematic" ? "bangga" : "tertawa"
+    effect = "hati"
+  } else {
+    const cycle = sceneIndex % 3
+    if (cycle === 1) {
+      pose = "ide"
+      expression = "semangat"
+      effect = "bohlam"
+      facing = "right"
+    } else if (cycle === 2) {
+      pose = "tunjuk_atas"
+      expression = "terpana"
+      effect = "tanda_seru"
+      facing = "left"
+    } else {
+      pose = "tunjuk"
+      expression = "senang"
+      effect = "none"
+      facing = "front"
+    }
+  }
+
+  return {
+    characterId,
+    pose,
+    expression,
+    facing,
+    effect,
+    talking,
+    animation,
+  }
 }
 
 /**
@@ -1139,6 +1447,14 @@ export function createLocalAiPlan(
   )
   const beatIndices = selectBeatIndices(sceneCount)
   const isIndonesian = language === "id"
+  const primaryCharacter = resolvePrimaryCharacterId(
+    sourcePrompt,
+    request.characterId
+  )
+  const titleAnimation = resolveTitleAnimationForTone(
+    request.tone,
+    request.titleAnimation
+  )
   const toneDescriptor = isIndonesian
     ? request.tone === "energetic"
       ? "berenergi"
@@ -1154,7 +1470,7 @@ export function createLocalAiPlan(
 
   for (let index = 0; index < sceneCount; index += 1) {
     const beat = beats[beatIndices[index] ?? 0]
-    const paletteEntry = palette[index % palette.length]
+    const paletteEntry = AI_SCENE_PALETTE[index % AI_SCENE_PALETTE.length]
     const sceneTitle =
       sceneCount === 1
         ? subject
@@ -1250,9 +1566,29 @@ export function createLocalAiPlan(
       summary: limitText(narrationLines.join(" "), 600),
       durationSeconds: requestedDuration,
       backgroundColor: paletteEntry.background,
+      backgroundPresetId: paletteEntry.backgroundPresetId,
+      backgroundOverlay: DEFAULT_BACKGROUND_OVERLAY,
+      cameraMotion: resolveAiCameraMotionForScene(
+        request.tone,
+        index,
+        sceneCount
+      ),
       narration: limitText(narrationLines.join(" "), 600),
       narrationStartSeconds: toSeconds(narrationStartSeconds * 1000),
       narrationEndSeconds: toSeconds(narrationEndSeconds * 1000),
+      titleAnimation,
+      ...(request.includeCharacter
+        ? {
+            character: buildAiCharacterForScene({
+              characterId: primaryCharacter,
+              sceneIndex: index,
+              totalScenes: sceneCount,
+              intent,
+              tone: request.tone,
+              talking: narrationLines.length > 0,
+            }),
+          }
+        : {}),
       elements: elements.slice(0, AI_GENERATION_MAX_ELEMENTS_PER_SCENE * 2),
     })
   }
@@ -1486,25 +1822,26 @@ interface TextPlacementBox {
 }
 
 function resolveTextPlacement(
-  placement: AiElementPlacement
+  placement: AiElementPlacement,
+  hasCharacter: boolean
 ): TextPlacementBox {
   if (placement === "title") {
     return {
       x: 0.08,
-      y: 0.12,
+      y: hasCharacter ? 0.06 : 0.12,
       width: 0.84,
-      height: 0.2,
-      fontSize: 0.075,
+      height: 0.18,
+      fontSize: 0.068,
       fontWeight: 700,
     }
   }
 
   return {
     x: 0.1,
-    y: 0.58,
+    y: hasCharacter ? 0.72 : 0.58,
     width: 0.8,
-    height: 0.18,
-    fontSize: 0.05,
+    height: 0.16,
+    fontSize: 0.048,
     fontWeight: 600,
   }
 }
@@ -1563,12 +1900,57 @@ export function buildAiSceneElements({
     MIN_CLIP_DURATION_MS,
     Math.round(sceneDurationMs)
   )
+  const effectiveBackground = backgroundColor ?? parsedScene.backgroundColor
+  const backgroundPreset = parsedScene.backgroundPresetId
+    ? getSceneBackgroundPreset(parsedScene.backgroundPresetId)
+    : null
   const textColor = resolveAiTextColor(
-    backgroundColor ?? parsedScene.backgroundColor
+    backgroundPreset ? backgroundPreset.baseColor : effectiveBackground
   )
+  const hasCharacter = Boolean(parsedScene.character)
+  const titlePreset: AnimationPresetId =
+    parsedScene.titleAnimation ?? "pop-bounce"
+  const characterPreset: AnimationPresetId =
+    parsedScene.character?.animation ?? "pop-bounce"
   const elements: SceneElement[] = []
 
-  for (const [index, generated] of parsedScene.elements.entries()) {
+  if (parsedScene.character) {
+    const baseCharacter: SceneCharacterElement = createCharacterElement({
+      projectId,
+      sceneId,
+      sceneDurationMs: safeSceneDurationMs,
+      characterId: parsedScene.character.characterId,
+      pose: parsedScene.character.pose,
+      expression: parsedScene.character.expression,
+      facing: parsedScene.character.facing,
+      effect: parsedScene.character.effect,
+      talking: parsedScene.character.talking,
+      speechBubble: parsedScene.character.speechBubble,
+      x: 0.31,
+      y: 0.25,
+      width: 0.38,
+      height: 0.46,
+      startTimeMs: 0,
+      endTimeMs: safeSceneDurationMs,
+    })
+
+    elements.push({
+      ...baseCharacter,
+      keyframes: buildPresetKeyframes(
+        baseCharacter,
+        characterPreset,
+        safeSceneDurationMs,
+        {
+          startTimeMs: 0,
+          endTimeMs: safeSceneDurationMs,
+          holdAtEnd: true,
+        }
+      ),
+      zIndex: 0,
+    })
+  }
+
+  for (const generated of parsedScene.elements) {
     const startMs = clampNumber(
       Math.round(generated.startSeconds * 1000),
       0,
@@ -1579,6 +1961,7 @@ export function buildAiSceneElements({
       startMs + MIN_CLIP_DURATION_MS,
       safeSceneDurationMs
     )
+    const zIndex = elements.length
 
     if (generated.type === "caption") {
       const caption = createCaptionElement({
@@ -1593,28 +1976,47 @@ export function buildAiSceneElements({
 
       elements.push({
         ...caption,
-        zIndex: index,
+        zIndex,
       })
       continue
     }
 
-    const placement = resolveTextPlacement(generated.placement)
-    const textElement: SceneTextElement = {
+    const placement = resolveTextPlacement(generated.placement, hasCharacter)
+    const isTitle = generated.placement === "title"
+    const baseTextElement: SceneTextElement = {
       ...createTextElement({
         projectId,
         sceneId,
-        index,
+        index: zIndex,
         sceneDurationMs: safeSceneDurationMs,
       }),
       ...placement,
       text: generated.text,
-      color: textColor,
+      color: isTitle ? "#f8fafc" : textColor,
+      textAlign: "center",
+      backgroundColor: "#0f172a",
+      backgroundEnabled: isTitle,
       startTimeMs: startMs,
       endTimeMs: endMs,
-      zIndex: index,
+      zIndex,
     }
+    const presetForText: AnimationPresetId = isTitle
+      ? titlePreset
+      : "slide-up"
+    const keyframes = buildPresetKeyframes(
+      baseTextElement,
+      presetForText,
+      safeSceneDurationMs,
+      {
+        startTimeMs: startMs,
+        endTimeMs: endMs,
+      }
+    )
 
-    elements.push(textElement)
+    elements.push({
+      ...baseTextElement,
+      keyframes,
+    })
   }
 
   return elements

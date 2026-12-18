@@ -12,6 +12,31 @@ export interface Project {
   updatedAt: Date;
 }
 
+export type SceneBackgroundMode = "solid" | "preset" | "image";
+
+export type SceneBackgroundPresetId =
+  | "midnight"
+  | "aurora"
+  | "sunset"
+  | "ocean"
+  | "forest"
+  | "twilight"
+  | "candy"
+  | "grid"
+  | "dots"
+  | "waves"
+  | "city"
+  | "classroom"
+  | "space";
+
+export type SceneCameraMotion =
+  | "none"
+  | "zoom-in"
+  | "zoom-out"
+  | "pan-left"
+  | "pan-right"
+  | "ken-burns";
+
 export interface Scene {
   id: string;
   projectId: string;
@@ -20,6 +45,16 @@ export interface Scene {
   order: number;
   duration: number;
   backgroundColor: string;
+  /** Background rendering mode. Older scenes fall back to solid color. */
+  backgroundMode?: SceneBackgroundMode;
+  /** Preset artwork used when backgroundMode is "preset". */
+  backgroundPresetId?: SceneBackgroundPresetId;
+  /** Image asset ID used when backgroundMode is "image". Never a blob. */
+  backgroundAssetId?: string;
+  /** Dark overlay strength over an image background (0..0.85). */
+  backgroundOverlay?: number;
+  /** Slow camera move applied to the whole frame during playback. */
+  cameraMotion?: SceneCameraMotion;
   /** Logical canvas size. Older scenes fall back to the project ratio. */
   canvasWidth?: number;
   canvasHeight?: number;
@@ -49,6 +84,7 @@ export interface Asset {
 export type SceneElementType =
   | "text"
   | "caption"
+  | "character"
   | "image"
   | "video"
   | "audio";
@@ -61,6 +97,84 @@ export type CaptionAnimationStyle =
 
 export type CaptionTextAlign = "left" | "center" | "right";
 
+export type KeyframeEasing =
+  | "linear"
+  | "ease-out"
+  | "ease-in-out"
+  | "back-out";
+
+export type CharacterId =
+  | "raka"
+  | "nadia"
+  | "ridwan"
+  | "bimo"
+  | "dimas"
+  | "sari"
+  | "tika"
+  | "ayah"
+  | "ibu"
+  | "guru"
+  | "bu_guru"
+  | "kakek"
+  | "adik"
+  | "fatih"
+  | "fatih_kid"
+  | "fatih_old"
+  | "baby"
+  | "murad"
+  | "ulama"
+  | "vizier"
+  | "janissary"
+  | "janissary_2"
+  | "sailor"
+  | "guard";
+
+export type CharacterPose =
+  | "diam"
+  | "lambai"
+  | "tunjuk"
+  | "tunjuk_atas"
+  | "ide"
+  | "jempol"
+  | "sorak"
+  | "mikir"
+  | "kaget"
+  | "sedih"
+  | "marah"
+  | "jalan"
+  | "lari"
+  | "duduk";
+
+export type CharacterExpression =
+  | "senang"
+  | "tenang"
+  | "tertawa"
+  | "kaget"
+  | "marah"
+  | "mikir"
+  | "sedih"
+  | "malu"
+  | "semangat"
+  | "panik"
+  | "bangga"
+  | "jahil"
+  | "cemas"
+  | "terpana";
+
+export type CharacterFacing = "front" | "left" | "right";
+
+export type CharacterEffect =
+  | "none"
+  | "tanda_seru"
+  | "tanya"
+  | "bohlam"
+  | "hati"
+  | "kilau"
+  | "zzz"
+  | "keringat"
+  | "bintang"
+  | "not";
+
 export interface SceneElementKeyframe {
   id: string;
   /** Time position along the scene timeline in milliseconds. */
@@ -70,6 +184,8 @@ export interface SceneElementKeyframe {
   scale: number;
   opacity: number;
   rotation: number;
+  /** Interpolation curve to the next keyframe. Defaults to linear. */
+  easing?: KeyframeEasing;
 }
 
 /**
@@ -113,6 +229,24 @@ export interface SceneTextElement extends SceneElementBase {
   fontSize: number;
   fontWeight: number;
   color: string;
+  textAlign?: CaptionTextAlign;
+  backgroundColor?: string;
+  backgroundEnabled?: boolean;
+}
+
+/**
+ * Vector cartoon/stickman character layer driven deterministically by the
+ * editor playhead (breathing, blinking, waving, walking, talking, and effects).
+ */
+export interface SceneCharacterElement extends SceneElementBase {
+  type: "character";
+  characterId: CharacterId;
+  pose: CharacterPose;
+  expression: CharacterExpression;
+  facing: CharacterFacing;
+  effect: CharacterEffect;
+  talking: boolean;
+  speechBubble?: string;
 }
 
 /**
@@ -180,6 +314,7 @@ export interface SceneAudioElement extends SceneElementBase {
 export type SceneElement =
   | SceneTextElement
   | SceneCaptionElement
+  | SceneCharacterElement
   | SceneImageElement
   | SceneVideoElement
   | SceneAudioElement;

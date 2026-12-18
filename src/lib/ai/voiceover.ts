@@ -2,15 +2,16 @@ import { readMediaMetadata } from "@/lib/media/media-metadata"
 import { getErrorMessage } from "@/lib/errors"
 
 import type { AiGenerationTone } from "./ai-generation"
+import { synthesizePiperSpeech } from "./piper-tts"
 
 /**
  * Voiceover generation for the AI studio.
  *
- * The remote provider is optional (`NEXT_PUBLIC_AI_VOICE_ENDPOINT`). When it is
- * missing or fails, a deterministic formant-based voice is synthesized in the
- * browser so the flow always produces a real, timeline-ready WAV asset. Nothing
- * is ever sent to a server unless the endpoint is configured, and provider
- * responses are validated as audio before they reach OPFS/Dexie.
+ * Engine priority: neural Piper voice in the browser (free, offline after the
+ * one-time model download) → optional remote TTS endpoint → deterministic
+ * formant synth fallback. Nothing is ever sent to a server unless the endpoint
+ * is configured, and provider responses are validated as audio before they
+ * reach OPFS/Dexie.
  */
 
 export const MAX_VOICEOVER_SECONDS = 120
@@ -22,7 +23,7 @@ const MIN_VOICEOVER_SECONDS = 0.2
 const remoteVoiceEndpoint =
   process.env.NEXT_PUBLIC_AI_VOICE_ENDPOINT?.trim() ?? ""
 
-export type VoiceoverEngine = "local" | "remote"
+export type VoiceoverEngine = "local" | "remote" | "piper"
 
 export interface VoiceoverClip {
   file: File
@@ -57,9 +58,11 @@ const remoteAudioFormats: Record<string, AudioFormat> = {
 }
 
 export function getAiVoiceEngineLabel(): string {
-  return remoteVoiceEndpoint
-    ? "Remote TTS configured"
-    : "Local synth voice (offline)"
+  if (remoteVoiceEndpoint) {
+    return "Remote TTS configured"
+  }
+
+  return "Piper neural voice (free, offline)"
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -631,7 +634,8 @@ async function requestRemoteVoiceover(
 
 /**
  * Returns a validated audio clip that can be written straight to OPFS.
- * Remote failures never block the flow: the local voice is the fallback.
+ * Engine failures never block the flow: each tier falls back to the next one,
+ * ending at the deterministic formant synth.
  */
 export async function generateVoiceoverClip(
   input: GenerateVoiceoverInput
@@ -650,25 +654,47 @@ export async function generateVoiceoverClip(
     MAX_VOICEOVER_SECONDS
   )
 
-  if (remoteVoiceEndpoint) {
-    try {
-      return await requestRemoteVoiceover({
-        text,
-        durationSeconds,
-        tone: input.tone,
-      })
-    } catch (error) {
-      const local = synthesizeLocalVoiceover(text, durationSeconds, input.tone)
+  try {
+    const neural = await synthesizePiperSpeech({ text })
 
-      return {
-        ...local,
-        notice: `Remote voice was unavailable (${getErrorMessage(
-          error,
-          "request failed"
-        )}). A local synthetic voice was used instead.`,
+    return {
+      file: neural.file,
+      extension: "wav",
+      mimeType: "audio/wav",
+      durationSeconds: neural.durationSeconds,
+      engine: "piper",
+      notice:
+        "Generated with the offline Piper neural voice (Indonesian). No API key or tokens were used.",
+    }
+  } catch (piperError) {
+    if (remoteVoiceEndpoint) {
+      try {
+        return await requestRemoteVoiceover({
+          text,
+          durationSeconds,
+          tone: input.tone,
+        })
+      } catch (error) {
+        const local = synthesizeLocalVoiceover(text, durationSeconds, input.tone)
+
+        return {
+          ...local,
+          notice: `Remote voice was unavailable (${getErrorMessage(
+            error,
+            "request failed"
+          )}). A local synthetic voice was used instead.`,
+        }
       }
     }
-  }
 
-  return synthesizeLocalVoiceover(text, durationSeconds, input.tone)
+    const local = synthesizeLocalVoiceover(text, durationSeconds, input.tone)
+
+    return {
+      ...local,
+      notice: `Piper neural voice was unavailable (${getErrorMessage(
+        piperError,
+        "engine failed"
+      )}). A local synthetic voice was used instead.`,
+    }
+  }
 }

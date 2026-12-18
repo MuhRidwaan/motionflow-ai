@@ -41,7 +41,6 @@ Status: IN PROGRESS
 
 Target:
 - Timeline tracks.
-- Time ruler dan playhead.
 - Playback controls.
 - Scene duration.
 - Element duration.

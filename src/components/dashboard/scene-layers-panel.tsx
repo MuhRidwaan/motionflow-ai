@@ -12,6 +12,7 @@ import {
   Layers,
   Lock,
   Music2,
+  Smile,
   Unlock,
   Type,
   Video as VideoIcon,
@@ -169,11 +170,13 @@ export function SceneLayersPanel({
                           ? "bg-indigo-50 text-indigo-600"
                           : element.type === "caption"
                             ? "bg-amber-50 text-amber-600"
-                            : element.type === "video"
-                              ? "bg-sky-50 text-sky-600"
-                              : element.type === "audio"
-                                ? "bg-violet-50 text-violet-600"
-                                : "bg-emerald-50 text-emerald-600",
+                            : element.type === "character"
+                              ? "bg-rose-50 text-rose-600"
+                              : element.type === "video"
+                                ? "bg-sky-50 text-sky-600"
+                                : element.type === "audio"
+                                  ? "bg-violet-50 text-violet-600"
+                                  : "bg-emerald-50 text-emerald-600",
                         !visible && "opacity-50"
                       )}
                     >
@@ -181,6 +184,8 @@ export function SceneLayersPanel({
                         <Type className="size-3.5" />
                       ) : element.type === "caption" ? (
                         <Captions className="size-3.5" />
+                      ) : element.type === "character" ? (
+                        <Smile className="size-3.5" />
                       ) : element.type === "video" ? (
                         <VideoIcon className="size-3.5" />
                       ) : element.type === "audio" ? (
@@ -205,11 +210,13 @@ export function SceneLayersPanel({
                           ? "Text"
                           : element.type === "caption"
                             ? "Caption"
-                            : element.type === "video"
-                              ? "Video"
-                              : element.type === "audio"
-                                ? "Audio"
-                                : "Image"}
+                            : element.type === "character"
+                              ? "Character"
+                              : element.type === "video"
+                                ? "Video"
+                                : element.type === "audio"
+                                  ? "Audio"
+                                  : "Image"}
                         {!visible ? " · Hidden" : ""}
                         {locked ? " · Locked" : ""}
                       </span>
