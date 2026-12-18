@@ -36,6 +36,11 @@ import {
 } from "@/lib/ai/provider-store"
 import { MAX_SCENE_DURATION } from "@/lib/scene-meta"
 
+import {
+  estimateSpeechSeconds,
+  resolveAutoSceneTiming,
+} from "./scene-duration"
+
 /**
  * Server-only LLM planner.
  *
@@ -147,10 +152,10 @@ function buildSystemPrompt(): string {
     "1. Reply with ONE JSON object and nothing else. No markdown, no code fences, no commentary.",
     "2. Write every user-facing string (title, summary, scene titles, scene summaries, narration, element text) in the SAME language as the user's prompt. Indonesian prompt means Indonesian output.",
     "3. Never repeat the raw prompt word for word. Rewrite it into natural, specific narration about the topic.",
-    "4. Respect the requested scene count, scene duration, and caption/voiceover flags from the request.",
+    "4. Respect the requested scene count and caption/voiceover flags. If a fixed scene duration is requested, keep every scene exactly that long. If scene duration is automatic, choose each scene's durationSeconds so the narration can be spoken completely at a comfortable pace without cutting it off.",
     "5. Each scene has exactly one title text element (placement \"title\") at the start, plus 2 to 4 caption elements (type \"caption\", placement \"caption\") when captions are enabled. When captions are disabled, use text elements with placement \"subtitle\" instead.",
     "6. All element times are seconds relative to the scene, startSeconds >= 0, endSeconds <= the scene durationSeconds, every element visible for at least 0.2 seconds, captions sequential without overlap.",
-    "7. narration is the spoken line for the scene, at most 240 characters. narrationStartSeconds and narrationEndSeconds must sit inside the scene and cover at least 0.5 seconds.",
+    "7. narration is the spoken line for the scene, at most 240 characters. narrationStartSeconds and narrationEndSeconds must sit inside the scene and cover at least 0.5 seconds, and the narration window must be long enough for the full narration to be spoken.",
     "8. backgroundColor must be a 6-digit hex color like \"#0f172a\". Also include backgroundPresetId chosen from \"midnight\", \"aurora\", \"sunset\", \"ocean\", \"forest\", \"twilight\", \"candy\", \"grid\", \"dots\", \"waves\", \"city\", \"classroom\", \"space\" so the scene has a real backdrop. Dark presets (midnight, aurora, sunset, ocean, forest, twilight, grid, dots, waves, city, space) keep light text readable.",
     "9. Include titleAnimation (one of \"none\", \"pop-bounce\", \"slide-up\", \"slide-left\", \"slide-right\", \"zoom-in\", \"zoom-out\", \"zoom-in-out\", \"pan-left\", \"pan-right\", \"float\", \"fade\") so the scene title enters and exits with motion. Also include cameraMotion (one of \"none\", \"zoom-in\", \"zoom-out\", \"pan-left\", \"pan-right\", \"ken-burns\") for a slow whole-frame camera move.",
     "10. When Character is enabled, include a character object with characterId (raka, nadia, ridwan, bimo, dimas, sari, tika, ayah, ibu, guru, bu_guru, kakek, adik, fatih, fatih_kid, fatih_old, baby, murad, ulama, vizier, janissary, janissary_2, sailor, guard), pose (diam, lambai, tunjuk, tunjuk_atas, ide, jempol, sorak, mikir, kaget, sedih, marah, jalan, lari, duduk), expression (senang, tenang, tertawa, kaget, marah, mikir, sedih, malu, semangat, panik, bangga, jahil, cemas, terpana), facing (front, left, right), effect (none, tanda_seru, tanya, bohlam, hati, kilau, zzz, keringat, bintang, not), animation (one of the titleAnimation values, e.g. \"zoom-in-out\", \"float\", \"pan-left\", \"zoom-out\", \"pop-bounce\"), and talking (boolean).",
@@ -222,7 +227,9 @@ function buildUserPrompt(
         ]
       : [`Prompt language: ${language === "id" ? "Indonesian" : "English"}`]),
     `Scene count: ${request.sceneCount}`,
-    `Seconds per scene: ${request.sceneDurationSeconds}`,
+    request.sceneDurationSeconds !== undefined
+      ? `Seconds per scene: ${request.sceneDurationSeconds} (fixed; fit every cue and narration inside)`
+      : "Seconds per scene: automatic — choose durationSeconds for each scene so the narration fits comfortably without being cut off.",
     `Tone: ${request.tone}`,
     `Captions: ${request.includeCaptions ? "enabled" : "disabled"}`,
     `Voiceover: ${request.includeVoiceover ? "enabled" : "disabled"}`,
@@ -358,13 +365,16 @@ function normalizePlanCandidate(
     request.tone,
     request.titleAnimation
   )
-  const sceneDuration = roundSeconds(
-    clampNumber(
-      request.sceneDurationSeconds,
-      0.5,
-      MAX_SCENE_DURATION
-    )
-  )
+  const fixedSceneDuration =
+    request.sceneDurationSeconds !== undefined
+      ? roundSeconds(
+          clampNumber(
+            request.sceneDurationSeconds,
+            0.5,
+            MAX_SCENE_DURATION
+          )
+        )
+      : null
   const scenes: Record<string, unknown>[] = []
 
   rawScenes.slice(0, sceneCount).forEach((rawScene, index) => {
@@ -380,8 +390,82 @@ function normalizePlanCandidate(
       `Scene ${index + 1}`
     const narration = readString(scene.narration, 600)
     const rawElements = Array.isArray(scene.elements) ? scene.elements : []
-    const elements = rawElements
+    const rawSceneDuration = readFiniteNumber(scene.durationSeconds)
+    const rawElementEnds = rawElements
       .slice(0, AI_GENERATION_MAX_ELEMENTS_PER_SCENE)
+      .map((element) => readFiniteNumber(asRecord(element)?.endSeconds))
+      .filter((value): value is number => value !== null)
+    const maxRawElementEnd =
+      rawElementEnds.length > 0 ? Math.max(...rawElementEnds) : 0
+    let sceneDuration: number
+    let elementTimeScale = 1
+
+    if (fixedSceneDuration !== null) {
+      sceneDuration = fixedSceneDuration
+    } else {
+      const autoNarrationTiming = narration
+        ? resolveAutoSceneTiming(narration, MAX_SCENE_DURATION)
+        : null
+      const baseDuration = Math.max(
+        rawSceneDuration !== null && rawSceneDuration >= 0.5
+          ? rawSceneDuration
+          : 0,
+        maxRawElementEnd,
+        0.5
+      )
+      sceneDuration = roundSeconds(
+        clampNumber(
+          Math.max(baseDuration, autoNarrationTiming?.durationSeconds ?? 0),
+          0.5,
+          MAX_SCENE_DURATION
+        )
+      )
+
+      if (sceneDuration > baseDuration + 0.05) {
+        elementTimeScale = sceneDuration / baseDuration
+      }
+    }
+
+    const scaleTime = (value: number | null): number | null =>
+      value === null
+        ? null
+        : elementTimeScale === 1
+          ? value
+          : roundSeconds(value * elementTimeScale)
+    const rawNarrationStart = scaleTime(
+      readFiniteNumber(scene.narrationStartSeconds)
+    )
+    const rawNarrationEnd = scaleTime(
+      readFiniteNumber(scene.narrationEndSeconds)
+    )
+    const preparedRawElements = rawElements
+      .slice(0, AI_GENERATION_MAX_ELEMENTS_PER_SCENE)
+      .map((element) => {
+        if (elementTimeScale === 1) {
+          return element
+        }
+
+        const record = asRecord(element)
+
+        if (!record) {
+          return element
+        }
+
+        const scaled: Record<string, unknown> = { ...record }
+        const startSeconds = readFiniteNumber(record.startSeconds)
+        const endSeconds = readFiniteNumber(record.endSeconds)
+
+        if (startSeconds !== null) {
+          scaled.startSeconds = roundSeconds(startSeconds * elementTimeScale)
+        }
+
+        if (endSeconds !== null) {
+          scaled.endSeconds = roundSeconds(endSeconds * elementTimeScale)
+        }
+
+        return scaled
+      })
+    const elements = preparedRawElements
       .map((element) => normalizeElement(element, sceneDuration))
       .filter((element): element is Record<string, unknown> => element !== null)
 
@@ -531,9 +615,8 @@ function normalizePlanCandidate(
           roundSeconds(sceneDuration * 0.3),
           Math.max(0, sceneDuration - 0.5)
         )
-        const rawStart =
-          readFiniteNumber(scene.narrationStartSeconds) ?? defaultStart
-        const rawEnd = readFiniteNumber(scene.narrationEndSeconds) ?? sceneDuration
+        const rawStart = rawNarrationStart ?? defaultStart
+        const rawEnd = rawNarrationEnd ?? sceneDuration
 
         start = clampNumber(rawStart, 0, Math.max(0, sceneDuration - 0.5))
         end = clampNumber(rawEnd, start, sceneDuration)
@@ -547,6 +630,48 @@ function normalizePlanCandidate(
           clampNumber(sceneDuration - Math.max(1, sceneDuration * 0.3), 0, sceneDuration - 0.5)
         )
         end = sceneDuration
+      }
+
+      if (fixedSceneDuration === null) {
+        // Auto duration: guarantee the narration window can hold the full
+        // speech estimate so captions and voiceover are not cut off.
+        const speechSeconds = estimateSpeechSeconds(narration)
+        const desiredEnd = roundSeconds(start + speechSeconds + 0.15)
+
+        if (desiredEnd > sceneDuration + 0.05) {
+          sceneDuration = roundSeconds(
+            clampNumber(desiredEnd + 0.25, 0.5, MAX_SCENE_DURATION)
+          )
+          normalized.durationSeconds = sceneDuration
+        }
+
+        const coveredEnd = roundSeconds(
+          Math.min(sceneDuration, Math.max(end, desiredEnd))
+        )
+
+        if (coveredEnd > end) {
+          end = coveredEnd
+          const latestCaption = captionElements.reduce<Record<
+            string,
+            unknown
+          > | null>((latest, element) => {
+            if (!latest) {
+              return element
+            }
+
+            return (readFiniteNumber(element.endSeconds) ?? 0) >
+              (readFiniteNumber(latest.endSeconds) ?? 0)
+              ? element
+              : latest
+          }, null)
+
+          if (
+            latestCaption &&
+            (readFiniteNumber(latestCaption.endSeconds) ?? 0) < end
+          ) {
+            latestCaption.endSeconds = end
+          }
+        }
       }
 
       normalized.narrationStartSeconds = start

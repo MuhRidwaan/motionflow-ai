@@ -4,7 +4,7 @@ File ini adalah catatan kerja berkelanjutan (living document).
 Setiap sesi pekerjaan menambahkan entri baru di bagian paling atas
 (terbaru di atas), memakai format entri yang sama.
 
-Tanggal terakhir diperbarui: 13 Des 2026
+Tanggal terakhir diperbarui: 18 Des 2026
 
 Keputusan arah (hasil diskusi owner, 13 Des 2026):
 - **Hemat token & budget diutamakan.** API LLM tidak wajib; aplikasi harus tetap bisa menyusun scene otomatis dari ide/naskah yang ditempel (paste) dari luar. LLM provider tetap tersedia tapi opsional eksplisit.
@@ -17,8 +17,8 @@ Keputusan arah (hasil diskusi owner, 13 Des 2026):
 | Tahap | Status |
 |---|---|
 | 1–7 (Dashboard UI s.d. Scene Editor) | COMPLETE |
-| 8 — Timeline & Animation | IN PROGRESS (tahap aktif resmi) |
-| 9 — AI Generation | Dikerjakan lebih awal atas persetujuan owner; jalur AI plan + provider sudah ada dan sudah di-commit/push. Arah berikutnya: mode paste-ide tanpa LLM + voice Piper offline |
+| 8 — Timeline & Animation | IN PROGRESS (tahap aktif resmi; background scene, gerakan kamera, dan preset animasi baru sudah ditambahkan) |
+| 9 — AI Generation | Dikerjakan lebih awal atas persetujuan owner; AI plan multi-provider, paste composer (tanpa LLM), voice Piper, dan variasi background/kamera/animasi karakter sudah ada |
 | 10 — Video Rendering & Export | NOT STARTED |
 
 Catatan penting lintas sesi:
@@ -58,6 +58,119 @@ Catatan penting lintas sesi:
 ---
 
 ## Riwayat Kerja
+
+### 18 Des 2026 — Durasi scene AI otomatis mengikuti narasi (tidak terpotong)
+
+**Masalah:** Scene hasil generate AI memakai durasi tetap 5 detik. Narasi, caption, dan voiceover yang lebih panjang jadi terpotong atau dipercepat; di mode scene, AI Draft juga tidak bisa memperpanjang durasi scene yang sudah ada. Owner meminta durasi scene baru otomatis saja agar tidak kepotong.
+
+**Akar masalah / analisis:**
+- `sceneDurationSeconds` diwajibkan dengan default 5 detik di request AI; engine lokal membuang baris narasi lewat `selectNarrationLines` bila tidak muat, dan caption dipaksa masuk ke jendela 5 detik.
+- Composer paste menghitung durasi dari perkiraan bicara tetapi jendela narasi dimulai setelah intro judul, sehingga sisa waktu bicara lebih pendek dari estimasi.
+- Durasi audio natural Piper tidak dipakai saat apply; elemen audio di-clamp ke akhir scene sehingga suara terpotong bila lebih panjang dari jendela narasi.
+- Mode scene hanya menulis elemen tanpa memperbarui `durationSeconds` scene.
+
+**Perubahan:**
+- `src/lib/ai/scene-duration.ts` (baru): helper murni `estimateSpeechWeight`, `estimateSpeechSeconds`, `resolveAutoSceneTiming` (intro judul 0.8–2 dtk + jeda 0.1 dtk + estimasi bicara + ekor 0.4 dtk, minimal 3 dtk, dibulatkan 0.1 dtk), dan `resolveFixedSceneTiming` untuk durasi manual.
+- `src/lib/ai/ai-generation.ts`: `sceneDurationSeconds` jadi opsional (tidak ada lagi default 5 dtk); engine lokal memakai durasi otomatis dan mempertahankan semua baris narasi bila durasi tidak ditentukan; helper baru `fitAiSceneToVoiceover` memperpanjang scene, jendela narasi, dan caption/subtitle secara proporsional bila audio hasil TTS lebih panjang dari rencana.
+- `src/lib/ai/paste-composer.ts`: memakai helper timing bersama untuk mode auto dan manual; caption/subtitle selalu berada di dalam jendela narasi.
+- `src/lib/ai/llm-plan.ts`: prompt & aturan sistem meminta durasi per scene otomatis bila tidak ditentukan; normalisasi output LLM menghitung ulang durasi dari durasi model, akhir elemen terjauh, dan estimasi bicara, lalu menskalakan waktu elemen/narasi agar tidak terpotong. Mode durasi manual tetap seperti sebelumnya.
+- `src/lib/ai/apply-ai-plan.ts`: setelah sintesis voiceover, scene di-fit ke durasi audio aktual sebelum elemen & audio dibuat.
+- `src/components/dashboard/scene-editor.tsx`: `handleApplyAiScene` memakai durasi target `max(durasi scene sekarang, durasi hasil generate)`, mem-fit ke voiceover, lalu memperpanjang `durationSeconds` lewat `commitChange` (jadi perubahan undoable dan ikut tersimpan saat Save).
+- `src/components/dashboard/ai-generation-form.tsx`: mode prompt/paste default ke "Auto · fit narration" (bisa diklik untuk kembali ke input durasi manual); mode scene menampilkan info "Auto · fits narration (current clip Xs, extends if longer)" dan tidak mengirim durasi tetap.
+- `tests/ai-duration.test.mjs` (baru): 5 test untuk helper timing auto/fixed.
+
+**Perubahan database:** tidak ada migrasi/skema baru. Field `durationSeconds` yang sudah ada kini diisi hasil durasi otomatis dan bisa diperpanjang saat apply AI Draft.
+
+**Hasil verifikasi:**
+- `npx tsc --noEmit`: lolos.
+- `npm run lint`: lolos, 0 error, 0 warning.
+- `npm run build`: lolos (23 route).
+- `node --test tests/ai-duration.test.mjs tests/characters.test.mjs tests/editor-history.test.mjs`: 18/18 lulus.
+- Browser testing (localhost:3000):
+  - Mode prompt "Create with AI" (provider Gemini aktif): form default menampilkan tombol "Auto · fit narration"; plan preview menghasilkan 3 scene berdurasi 9.7s / 10.3s / 10.8s dengan seluruh caption & jendela narasi muat (tidak ada baris terpotong).
+  - "Create project & open" dengan voiceover Piper aktif: project uji tersimpan dengan durasi scene 9.7 / 10.3 / 10.8 dtk; durasi audio aktual 5.78 / 6.29 / 6.20 dtk seluruhnya berada di dalam jendela audio elemen (end 8.73 / 9.48 / 10.15 dtk), caption dan latar preset/kamera ikut tersimpan.
+  - Mode Paste text: 5 scene otomatis dengan durasi bervariasi 14.4 / 11.4 / 9.3 / 8.4 / 8.6 dtk; judul, caption, dan jendela voiceover muat penuh tanpa layanan AI. Setelah beralih ke durasi manual 5 dtk lalu Regenerate, semua scene kembali 5 dtk (kompatibilitas mode lama).
+  - Mode scene "AI Draft" di editor (scene 9.7 dtk): draft 15 dtk diterapkan → durasi editor naik ke 15 dtk, status "Unsaved changes", 9 layer; satu kali Undo mengembalikan durasi 9.7 dtk dan 5 layer; Redo lalu "Save changes" menyimpan durasi 15 dtk dan 9 elemen ke Dexie. (Catatan: panggilan Gemini kedua timeout lalu otomatis memakai engine lokal; fallback lokal tetap menghasilkan durasi otomatis 15 dtk dengan benar.)
+  - Project uji sudah dihapus kembali via UI; data Dexie project uji (scene/element/asset) bersih 0, project `testing` tetap 3 scene dan project `barang bekas` tidak berubah.
+  - Tidak ada error console di halaman.
+- **Belum diuji:** perpanjangan otomatis `fitAiSceneToVoiceover` oleh audio TTS yang lebih panjang dari jendela narasi belum terpicu di browser (durasi Piper lebih cepat dari estimasi teks); belum ada unit test langsung untuk `fitAiSceneToVoiceover`, normalisasi LLM, dan composer paste. Uji apply dengan voiceover di mode scene juga belum diulang.
+
+**Sisa masalah / langkah berikutnya:**
+1. Tambah unit test untuk `fitAiSceneToVoiceover` dan normalisasi durasi output LLM (perlu pemisahan helper murni dari modul yang memakai alias `@/`).
+2. Uji ulang voiceover di mode scene dan kasus teks yang sangat panjang hingga mendekati batas `MAX_SCENE_DURATION`.
+3. Lanjutkan penutupan Tahap 8 (sinkronisasi caption/audio) dan rencana Tahap 10.
+
+### 18 Des 2026 — Background scene, gerakan kamera, preset animasi, dan variasi AI (Tahap 8/9)
+
+**Masalah:** Video hasil generate terasa kosong karena hanya memakai warna polos dan elemen statis. Owner meminta latar yang nyata, karakter yang bisa zoom in/out dan bergerak seperti animasi umum, serta gerakan kamera.
+
+**Akar masalah / analisis:**
+- Scene hanya menyimpan `backgroundColor` solid; belum ada dukungan background preset, gambar, overlay, maupun gerakan kamera.
+- Preset animasi lama hanya berisi animasi masuk/keluar singkat (`pop-bounce`, `slide-*`, `zoom-in`, `fade`); belum ada gerakan kontinu sepanjang klip (zoom pulse, pan, float).
+- Jalur AI (LLM, fallback lokal, paste composer) belum memilih background, kamera, atau animasi karakter.
+
+**Perubahan:**
+- `src/lib/database/types.ts`: tipe `SceneBackgroundMode`, `SceneBackgroundPresetId`, `SceneCameraMotion`; field opsional baru di `Scene` (`backgroundMode`, `backgroundPresetId`, `backgroundAssetId`, `backgroundOverlay`, `cameraMotion`).
+- `src/lib/scene-backgrounds.ts` (baru): 13 preset latar (gradient, pattern, ilustrasi SVG: Midnight, Aurora, Sunset, Ocean, Forest, Twilight, Candy, Blueprint grid, Dotted stage, Warm waves, Night city, Classroom, Outer space), daftar mode & kamera, helper resolusi/deskripsi/style preview, dan `evaluateCameraAtTime` (matematika murni untuk zoom in/out, pan kiri/kanan, Ken Burns).
+- `src/components/dashboard/scene-background.tsx` (baru): renderer latar (solid/preset/gambar dari OPFS via `useAssetPreviewUrl` + lapisan overlay gelap).
+- `src/components/dashboard/scene-editor-canvas.tsx`: memasang `SceneBackground` dan pembungkus transform kamera (`data-canvas-camera`) yang menggerakkan seluruh frame; klik area kosong tetap men-deselect elemen.
+- `src/components/dashboard/scene-element-properties.tsx`: `SceneCanvasSettings` diperluas — pilihan mode Solid/Preset/Image, grid 13 preset, pemilih gambar dari Media Library project, slider overlay 0–85%, dan dropdown kamera scene.
+- `src/components/dashboard/scene-editor.tsx`: state dokumen editor menyimpan field background/kamera (undo/redo), validasi gambar lewat `verifyImageAssetAvailable`, save/persist ke Dexie, apply AI Draft ikut mengubah background/kamera/animasi, dan preview project meneruskan field baru.
+- `src/lib/animation.ts`: preset baru `zoom-out`, `zoom-in-out` (zoom pulse), `pan-left`, `pan-right`, `float`; keyframe kontinu mengisi seluruh durasi klip; ekspor `ANIMATION_PRESET_IDS` + `isAnimationPresetId`.
+- `src/lib/editor-history.ts`: `EditorDocument` ditambah field background/kamera opsional.
+- `src/lib/database/db.ts`: Dexie versi 5 — backfill scene lama (`backgroundMode: "solid"`, `backgroundOverlay: 0.35`, `cameraMotion: "none"`).
+- `src/lib/database/scene-service.ts` & `scene-element-service.ts`: scene baru dapat default; `saveSceneEditor` memvalidasi & menyimpan mode/preset/asset/overlay/kamera (asset gambar divalidasi di luar transaksi Dexie, lalu dicek ulang di dalam transaksi; hanya ID aset yang disimpan, file tetap di OPFS).
+- `src/lib/ai/ai-generation.ts`: schema AI menerima `character.animation`, `backgroundPresetId`, `backgroundOverlay`, `cameraMotion`; palette memetakan warna ke preset gelap; helper `resolveAiCameraMotionForScene`; karakter AI otomatis mendapat animasi sesuai tone; kontras teks memakai `baseColor` preset.
+- `src/lib/ai/llm-plan.ts`: prompt & normalisasi output LLM untuk field background/kamera/animasi karakter.
+- `src/lib/ai/apply-ai-plan.ts` & `paste-composer.ts`: scene hasil AI/paste mendapat preset latar, overlay, kamera, dan animasi karakter; apply menyimpan field baru ke Dexie.
+- `src/components/dashboard/scene-list.tsx`: swatch & label latar (nama preset / "Image background" / hex) di daftar scene.
+- `src/components/dashboard/scene-project-preview.tsx`: meneruskan field background & kamera ke kanvas preview.
+
+**Perubahan database:** Dexie naik ke versi 5 (tanpa tabel/index baru). Field opsional baru di `scenes`; migrasi mengisi default untuk scene lama tanpa menghapus data. Gambar background hanya disimpan sebagai `backgroundAssetId`; file tetap di OPFS.
+
+**Hasil verifikasi:**
+- `npx tsc --noEmit`: lolos.
+- `npm run lint`: lolos, 0 error, 0 warning.
+- `npm run build`: lolos (23 route).
+- `node --test tests/characters.test.mjs tests/editor-history.test.mjs`: 13/13 lulus.
+- Browser testing (localhost:3000):
+  - Scene lama project `testing` terbuka normal (mode Solid, kamera None, tanpa error console).
+  - Mode Preset menampilkan 13 preset; memilih Night city mengubah latar kanvas.
+  - Kamera Ken Burns: transform frame berubah selama playback (`translate(1.5%,-1%) scale(1.06)` di awal → `translate(-0.23%,0.15%) scale(1.129)` di ±3,58 dtk).
+  - Preset Float pada karakter membuat 6 keyframe (0.00–6.50 dtk); opsi Zoom out, Zoom pulse, Pan left, Pan right, Float tersedia.
+  - Mode Image: upload gambar uji ke OPFS, gambar tampil (blob URL, 800 px), overlay diubah 35% → 60%, disimpan, reload tetap tersimpan (mode image, gambar, overlay 60%, kamera pan-right).
+  - Preview project menampilkan gambar latar + transform kamera.
+  - AI Draft (mode Paste text, tone cinematic): apply menghasilkan preset Midnight, kamera Ken Burns, karakter dengan keyframe baru; satu kali Undo mengembalikan kondisi semula.
+  - Daftar scene menampilkan label "Outer space" + swatch bergambar.
+  - Project uji sudah dihapus kembali; project `testing` tidak berubah (perubahan uji di-undo sebelum disimpan).
+- **Belum diuji:** kasus gambar background dihapus dari Media Library, tampilan rasio 9:16 & 1:1 untuk background/kamera, dan performa editor dengan banyak elemen + kamera aktif. Belum ada unit test khusus untuk `scene-backgrounds.ts`.
+
+**Commit:** `689eb75` — `feat: scene backgrounds, camera motion, animation presets, and AI drafts` (sudah di-push ke `origin/main`).
+
+**Sisa masalah / langkah berikutnya:**
+1. Tambah unit test untuk `evaluateCameraAtTime`, resolusi preset/overlay, dan preset animasi baru.
+2. Uji kasus tepi: asset gambar dihapus, rasio 9:16 & 1:1, performa banyak elemen.
+3. Tutup Tahap 8 (UI easing per keyframe, aksi keyframe, sinkronisasi caption/audio).
+4. Lanjut Tahap 9 (regenerate per scene, AI image background) lalu siapkan keputusan arsitektur render untuk Tahap 10.
+
+### 18 Des 2026 — Karakter: 24 cast stickman & RobMotion blocky + filter/pencarian
+
+**Masalah:** Pilihan karakter masih terbatas dan belum ada cara cepat mencari karakter di daftar yang banyak.
+
+**Perubahan:**
+- `src/lib/characters.ts` (baru): definisi 24 karakter — 13 gaya stickman (Raka, Nadia, Ridwan, Bimo, Dimas, Sari, Tika, Ayah, Ibu, Pak Guru, Bu Guru, Kakek, Adik) dan 11 gaya blocky ala RobMotion (Fatih, Fatih Kecil, Fatih Tua, Bayi, Murad, Ulama, Vizier, Janissary, Janissary 2, Pelaut, Pengawal), lengkap dengan pose, ekspresi, facing, efek, dan validasi.
+- `src/components/dashboard/canvas-character.tsx` & `canvas-blocky-character.tsx` (baru): renderer SVG karakter stickman dan blocky beserta animasi gerak/ekspresi.
+- `src/components/dashboard/character-effects.tsx` (baru): efek visual karakter (bohlam, tanda seru, hati, kilau, dll.).
+- `src/components/dashboard/characters-view.tsx` (baru) + `src/app/dashboard/characters/page.tsx`: halaman galeri karakter dengan filter/pencarian.
+- `src/components/dashboard/scene-element-properties.tsx` & `scene-editor-canvas.tsx`: pilihan karakter di editor memakai katalog baru.
+- `src/lib/ai/ai-generation.ts` & `src/lib/ai/llm-plan.ts`: schema, prompt, dan fallback AI memakai 24 karakter tersebut.
+- `tests/characters.test.mjs` (baru): test kelengkapan cast, validasi pose/ekspresi/facing/efek, dan determinisme animasi.
+
+**Perubahan database:** tipe `CharacterId` diperluas; tidak ada migrasi Dexie.
+
+**Hasil verifikasi:** `npx tsc --noEmit`, `npm run lint`, `npm run build` lolos; `node --test tests/characters.test.mjs` lulus. Verifikasi browser ulang untuk galeri/pemilihan karakter tidak diulang pada sesi laporan ini (sebelumnya halaman `/dashboard/characters` sudah dibuka di browser).
+
+**Sisa masalah / langkah berikutnya:** tidak ada yang kritis; karakter Inggris untuk naskah Inggris masih memakai voice Indonesia (lihat catatan voice).
 
 ### 13 Des 2026 — Perbaikan bug runtime Piper: MIME wasm streaming gagal
 

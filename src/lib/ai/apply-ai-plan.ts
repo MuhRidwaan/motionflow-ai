@@ -8,6 +8,7 @@ import {
   aiGeneratedPlanSchema,
   buildAiAudioElement,
   buildAiSceneElements,
+  fitAiSceneToVoiceover,
   resolveAiNarrationWindow,
   type AiGeneratedPlan,
   type AiGeneratedScene,
@@ -65,9 +66,11 @@ export async function applyAiPlanToProject(
 
     for (const generatedScene of plan.scenes) {
       const sceneId = crypto.randomUUID()
-      const durationMs = Math.round(generatedScene.durationSeconds * 1000)
+      const initialDurationMs = Math.round(
+        generatedScene.durationSeconds * 1000
+      )
       const narrationWindow = includeVoiceover
-        ? resolveAiNarrationWindow(generatedScene, durationMs)
+        ? resolveAiNarrationWindow(generatedScene, initialDurationMs)
         : null
       let voiceover: Asset | null = null
 
@@ -89,10 +92,18 @@ export async function applyAiPlanToProject(
         createdVoiceovers.push(result.asset)
       }
 
+      // Piper/remote TTS can be slightly longer than the text estimate; grow
+      // the scene so the narration clip is never cut off at the scene end.
+      const fitted = fitAiSceneToVoiceover(
+        generatedScene,
+        initialDurationMs,
+        voiceover?.duration ?? null
+      )
+
       prepared.push({
-        scene: generatedScene,
+        scene: fitted.scene,
         sceneId,
-        durationMs,
+        durationMs: fitted.sceneDurationMs,
         voiceover,
       })
     }

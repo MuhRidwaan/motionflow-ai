@@ -160,12 +160,13 @@ export function AiGenerationForm({
         prompt,
         tone,
         sceneCount: isSceneMode ? 1 : sceneCount,
-        sceneDurationSeconds: isSceneMode
-          ? Math.max(0.5, sceneDurationSeconds)
-          : normalizeDurationInput(
-              durationInput,
-              AI_GENERATION_DEFAULT_DURATION_SECONDS
-            ),
+        sceneDurationSeconds:
+          isSceneMode || durationAuto
+            ? undefined
+            : normalizeDurationInput(
+                durationInput,
+                AI_GENERATION_DEFAULT_DURATION_SECONDS
+              ),
         includeCaptions,
         includeVoiceover,
         includeCharacter,
@@ -413,8 +414,8 @@ export function AiGenerationForm({
                 Scene duration
               </span>
               <div className="flex h-8 items-center rounded-lg border border-input bg-muted/30 px-2.5 text-xs text-muted-foreground">
-                {formatSceneDuration(sceneDurationSeconds)} · generated cues
-                fit this clip
+                Auto · fits narration (current clip{" "}
+                {formatSceneDuration(sceneDurationSeconds)}, extends if longer)
               </div>
             </div>
           ) : (
@@ -473,17 +474,18 @@ export function AiGenerationForm({
                   htmlFor="ai-generation-duration"
                   className="text-[11px] font-medium text-muted-foreground"
                 >
-                  Seconds per scene
+                  Scene duration
                 </label>
-                {inputMode === "paste" && durationAuto ? (
+                {durationAuto ? (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     onClick={() => setDurationAuto(false)}
+                    title="Switch to a fixed duration per scene"
                     className="h-8 w-full gap-1.5 text-xs"
                   >
-                    Auto · reading pace
+                    Auto · fit narration
                   </Button>
                 ) : (
                   <Input
@@ -507,7 +509,7 @@ export function AiGenerationForm({
                     className="h-8 text-xs"
                   />
                 )}
-                {inputMode === "paste" && !durationAuto ? (
+                {!durationAuto ? (
                   <button
                     type="button"
                     onClick={() => setDurationAuto(true)}

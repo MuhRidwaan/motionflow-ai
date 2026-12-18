@@ -54,6 +54,7 @@ import { useSceneEditor } from "@/hooks/use-scene-editor"
 import {
   buildAiAudioElement,
   buildAiSceneElements,
+  fitAiSceneToVoiceover,
   resolveAiNarrationWindow,
   type AiGeneratedScene,
 } from "@/lib/ai/ai-generation"
@@ -736,8 +737,12 @@ function SceneEditorWorkspace({
       )
     }
 
+    const targetDurationMs = Math.max(
+      sceneDurationMs,
+      resolveSceneDurationMs(generated.durationSeconds)
+    )
     const narrationWindow = options.includeVoiceover
-      ? resolveAiNarrationWindow(generated, sceneDurationMs)
+      ? resolveAiNarrationWindow(generated, targetDurationMs)
       : null
     const wantsVoiceover = Boolean(
       narrationWindow && generated.narration.trim()
@@ -750,20 +755,8 @@ function SceneEditorWorkspace({
       )
     }
 
-    const created = buildAiSceneElements({
-      projectId,
-      sceneId: scene.id,
-      sceneDurationMs,
-      scene: generated,
-      backgroundColor,
-    }).slice(0, elementRoom)
-
-    if (created.length === 0) {
-      throw new Error("The generated draft did not contain any usable elements.")
-    }
-
     let voiceoverAsset: Asset | null = null
-    let audioElement: SceneElement | null = null
+    let voiceoverDurationSeconds: number | null = null
 
     if (wantsVoiceover && narrationWindow) {
       const result = await createAiVoiceoverAsset({
@@ -778,19 +771,46 @@ function SceneEditorWorkspace({
       })
 
       voiceoverAsset = result.asset
-      audioElement = buildAiAudioElement({
-        projectId,
-        sceneId: scene.id,
-        scene: generated,
-        sceneDurationMs,
-        asset: result.asset,
-      })
+      voiceoverDurationSeconds = result.asset.duration ?? null
     }
 
+    const fitted = fitAiSceneToVoiceover(
+      generated,
+      targetDurationMs,
+      voiceoverDurationSeconds
+    )
+    const appliedScene = fitted.scene
+    const appliedDurationMs = fitted.sceneDurationMs
+    const created = buildAiSceneElements({
+      projectId,
+      sceneId: scene.id,
+      sceneDurationMs: appliedDurationMs,
+      scene: appliedScene,
+      backgroundColor,
+    }).slice(0, elementRoom)
+
+    if (created.length === 0) {
+      if (voiceoverAsset) {
+        await deleteAiVoiceoverAsset(voiceoverAsset)
+      }
+
+      throw new Error("The generated draft did not contain any usable elements.")
+    }
+
+    const audioElement = voiceoverAsset
+      ? buildAiAudioElement({
+          projectId,
+          sceneId: scene.id,
+          scene: appliedScene,
+          sceneDurationMs: appliedDurationMs,
+          asset: voiceoverAsset,
+        })
+      : null
+
     const aiBackgroundPresetId =
-      generated.backgroundPresetId &&
-      isSceneBackgroundPresetId(generated.backgroundPresetId)
-        ? generated.backgroundPresetId
+      appliedScene.backgroundPresetId &&
+      isSceneBackgroundPresetId(appliedScene.backgroundPresetId)
+        ? appliedScene.backgroundPresetId
         : undefined
 
     try {
@@ -810,15 +830,16 @@ function SceneEditorWorkspace({
 
         return {
           ...previous,
-          backgroundColor: generated.backgroundColor,
+          durationSeconds: Math.round(appliedDurationMs / 10) / 100,
+          backgroundColor: appliedScene.backgroundColor,
           backgroundMode: aiBackgroundPresetId ? "preset" : "solid",
           backgroundPresetId: aiBackgroundPresetId,
           backgroundAssetId: undefined,
           backgroundOverlay:
-            generated.backgroundOverlay ??
+            appliedScene.backgroundOverlay ??
             previous.backgroundOverlay ??
             DEFAULT_BACKGROUND_OVERLAY,
-          cameraMotion: generated.cameraMotion ?? "none",
+          cameraMotion: appliedScene.cameraMotion ?? "none",
           elements: [...previous.elements, ...appended],
         }
       })

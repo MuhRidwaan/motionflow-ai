@@ -41,6 +41,11 @@ import {
   createTextElement,
 } from "@/lib/scene-editor"
 
+import {
+  resolveAutoSceneTiming,
+  resolveFixedSceneTiming,
+} from "./scene-duration"
+
 /**
  * AI Generation MVP.
  *
@@ -299,12 +304,13 @@ export const aiGenerationRequestSchema = z
       .min(1)
       .max(AI_GENERATION_MAX_SCENES)
       .default(1),
+    /** Fixed duration per scene. Omit to size each scene from its narration. */
     sceneDurationSeconds: z
       .number()
       .finite()
       .min(0.5)
       .max(MAX_SCENE_DURATION)
-      .default(AI_GENERATION_DEFAULT_DURATION_SECONDS),
+      .optional(),
     includeCaptions: z.boolean().default(true),
     includeVoiceover: z.boolean().default(false),
     includeCharacter: z.boolean().default(true),
@@ -1440,11 +1446,10 @@ export function createLocalAiPlan(
     1,
     AI_GENERATION_MAX_SCENES
   )
-  const requestedDuration = clampNumber(
-    request.sceneDurationSeconds,
-    0.5,
-    MAX_SCENE_DURATION
-  )
+  const fixedDuration =
+    request.sceneDurationSeconds !== undefined
+      ? clampNumber(request.sceneDurationSeconds, 0.5, MAX_SCENE_DURATION)
+      : null
   const beatIndices = selectBeatIndices(sceneCount)
   const isIndonesian = language === "id"
   const primaryCharacter = resolvePrimaryCharacterId(
@@ -1476,21 +1481,20 @@ export function createLocalAiPlan(
         ? subject
         : limitText(`${beat.title} · ${subject}`, 120)
     const narrationLines = dedupe(
-      selectNarrationLines(beat.lines, requestedDuration)
+      fixedDuration !== null
+        ? selectNarrationLines(beat.lines, fixedDuration)
+        : beat.lines
     )
-    const durationMs = Math.round(requestedDuration * 1000)
-    const titleEndSeconds = Math.max(
-      0.2,
-      Math.min(
-        requestedDuration * 0.35,
-        Math.max(0.2, requestedDuration - 0.6)
-      )
-    )
-    const narrationStartSeconds = Math.min(
-      titleEndSeconds + 0.1,
-      Math.max(0.2, requestedDuration - 0.2)
-    )
-    const narrationEndSeconds = requestedDuration
+    const narrationText = limitText(narrationLines.join(" "), 600)
+    const timing =
+      fixedDuration !== null
+        ? resolveFixedSceneTiming(fixedDuration)
+        : resolveAutoSceneTiming(narrationText, MAX_SCENE_DURATION)
+    const durationSeconds = timing.durationSeconds
+    const durationMs = Math.round(durationSeconds * 1000)
+    const titleEndSeconds = timing.titleEndSeconds
+    const narrationStartSeconds = timing.narrationStartSeconds
+    const narrationEndSeconds = timing.narrationEndSeconds
     const elements: AiGeneratedElement[] = [
       {
         type: "text",
@@ -1502,7 +1506,6 @@ export function createLocalAiPlan(
     ]
 
     if (request.includeCaptions) {
-      const narrationText = narrationLines.join(" ")
       const cues = buildCaptionCuesFromTranscript(
         narrationText,
         Math.round(narrationStartSeconds * 1000),
@@ -1563,8 +1566,8 @@ export function createLocalAiPlan(
 
     scenes.push({
       title: limitText(sceneTitle || subject, 120),
-      summary: limitText(narrationLines.join(" "), 600),
-      durationSeconds: requestedDuration,
+      summary: narrationText,
+      durationSeconds,
       backgroundColor: paletteEntry.background,
       backgroundPresetId: paletteEntry.backgroundPresetId,
       backgroundOverlay: DEFAULT_BACKGROUND_OVERLAY,
@@ -1573,7 +1576,7 @@ export function createLocalAiPlan(
         index,
         sceneCount
       ),
-      narration: limitText(narrationLines.join(" "), 600),
+      narration: narrationText,
       narrationStartSeconds: toSeconds(narrationStartSeconds * 1000),
       narrationEndSeconds: toSeconds(narrationEndSeconds * 1000),
       titleAnimation,
@@ -2102,5 +2105,104 @@ export function buildAiAudioElement({
     volume: 1,
     muted: false,
     zIndex,
+  }
+}
+
+export interface FitAiSceneToVoiceoverResult {
+  scene: AiGeneratedScene
+  sceneDurationMs: number
+}
+
+/**
+ * Extends a generated scene when the synthesized voiceover clip is longer than
+ * the planned narration window (for example Piper speaking slightly slower
+ * than the text estimate). Caption/subtitle cues inside the narration window
+ * are stretched proportionally so they still match the audio.
+ */
+export function fitAiSceneToVoiceover(
+  scene: AiGeneratedScene,
+  sceneDurationMs: number,
+  voiceoverDurationSeconds: number | null | undefined
+): FitAiSceneToVoiceoverResult {
+  const parsedScene = aiGeneratedSceneSchema.parse(scene)
+  const safeSceneDurationMs = Math.max(
+    MIN_CLIP_DURATION_MS,
+    Math.round(sceneDurationMs)
+  )
+  const voiceoverSeconds = Number(voiceoverDurationSeconds)
+
+  if (
+    !Number.isFinite(voiceoverSeconds) ||
+    voiceoverSeconds <= 0 ||
+    !parsedScene.narration
+  ) {
+    return { scene: parsedScene, sceneDurationMs: safeSceneDurationMs }
+  }
+
+  const window = resolveAiNarrationWindow(parsedScene, safeSceneDurationMs)
+
+  if (!window) {
+    return { scene: parsedScene, sceneDurationMs: safeSceneDurationMs }
+  }
+
+  const audioEndMs = window.startMs + Math.round(voiceoverSeconds * 1000)
+
+  if (audioEndMs <= window.endMs + 50) {
+    return { scene: parsedScene, sceneDurationMs: safeSceneDurationMs }
+  }
+
+  const maxSceneMs = MAX_SCENE_DURATION * 1000
+  const nextSceneDurationMs = Math.min(
+    maxSceneMs,
+    Math.max(
+      safeSceneDurationMs,
+      Math.ceil((audioEndMs + 150) / 100) * 100
+    )
+  )
+  const nextNarrationEndMs = Math.min(audioEndMs, nextSceneDurationMs)
+  const oldWindowMs = Math.max(1, window.endMs - window.startMs)
+  const newWindowMs = Math.max(1, nextNarrationEndMs - window.startMs)
+  const scale = newWindowMs / oldWindowMs
+  const elements = parsedScene.elements.map((element) => {
+    const startMs = Math.round(element.startSeconds * 1000)
+    const endMs = Math.round(element.endSeconds * 1000)
+    const isNarrationCue =
+      element.type === "caption" || element.placement === "subtitle"
+
+    if (!isNarrationCue || startMs < window.startMs - 20) {
+      return element
+    }
+
+    const scaledStartMs = clampNumber(
+      window.startMs + (startMs - window.startMs) * scale,
+      window.startMs,
+      Math.max(window.startMs, nextSceneDurationMs - MIN_CLIP_DURATION_MS)
+    )
+    const roundedStartMs = Math.round(scaledStartMs)
+    const roundedEndMs = Math.min(
+      nextSceneDurationMs,
+      Math.max(
+        roundedStartMs + MIN_CLIP_DURATION_MS,
+        Math.round(window.startMs + (endMs - window.startMs) * scale)
+      )
+    )
+
+    return {
+      ...element,
+      startSeconds: toSeconds(roundedStartMs),
+      endSeconds: toSeconds(roundedEndMs),
+    }
+  })
+
+  const nextScene = aiGeneratedSceneSchema.parse({
+    ...parsedScene,
+    durationSeconds: toSeconds(nextSceneDurationMs),
+    narrationEndSeconds: toSeconds(nextNarrationEndMs),
+    elements,
+  })
+
+  return {
+    scene: nextScene,
+    sceneDurationMs: nextSceneDurationMs,
   }
 }

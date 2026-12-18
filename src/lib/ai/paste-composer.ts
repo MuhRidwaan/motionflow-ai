@@ -22,6 +22,12 @@ import {
   type AiGenerationTone,
   type NarrativeLanguage,
 } from "./ai-generation"
+import {
+  resolveAutoSceneTiming,
+  resolveFixedSceneTiming,
+  SPEECH_WEIGHT_PER_SECOND,
+  type SceneTiming,
+} from "./scene-duration"
 
 /**
  * Paste composer: turns a pasted idea/script/article into a validated plan
@@ -35,20 +41,13 @@ import {
  * - bracket performance tags ([excited], [short pause]) are removed;
  * - speaker labels ("A:", "Rid:") are dropped while their text is kept;
  * - scene duration comes from word weight (word length + punctuation bonus,
- *   ~2.6 spoken words per second), not forced to be uniform.
+ *   ~2.6 spoken words per second) plus a short title intro and tail, so the
+ *   narration window always fits the full speech; durations are not forced to
+ *   be uniform.
  */
 
 export const PASTE_COMPOSER_MAX_TEXT_CHARS = 8000
 export const PASTE_COMPOSER_MIN_TEXT_CHARS = 40
-
-/** Spoken pace reference: ~2.6 words/second at ~5 weight units per word. */
-const WEIGHT_PER_SECOND = 13
-/** Shortest sensible scene in seconds (schema floor is 0.5). */
-const MIN_SCENE_SECONDS = 3
-/** Pause breathing room kept at the end of each scene. */
-const SCENE_TAIL_SECONDS = 0.4
-/** Title display window before narration starts. */
-const TITLE_WINDOW_RATIO = 0.35
 
 const bracketTagPattern = /\[[^\]\n]*\]/g
 const speakerLabelPattern = /^[A-Za-zÀ-ÿ0-9 '_-]{1,24}:\s*/
@@ -240,19 +239,9 @@ function groupSentencesIntoScenes(
 
 /** Auto scene count from total spoken weight, clamped to the plan maximum. */
 function autoSceneCount(totalWeight: number): number {
-  const totalSeconds = totalWeight / WEIGHT_PER_SECOND
+  const totalSeconds = totalWeight / SPEECH_WEIGHT_PER_SECOND
 
   return clamp(Math.round(totalSeconds / 8), 1, AI_GENERATION_MAX_SCENES)
-}
-
-function sceneDurationSeconds(weight: number): number {
-  const seconds = weight / WEIGHT_PER_SECOND + SCENE_TAIL_SECONDS
-
-  return clamp(
-    Math.round(seconds * 10) / 10,
-    MIN_SCENE_SECONDS,
-    MAX_SCENE_DURATION
-  )
 }
 
 function sentenceTitle(text: string): string {
@@ -265,36 +254,30 @@ function sentenceTitle(text: string): string {
 function buildSceneElements(input: {
   sceneTitle: string
   narrationText: string
-  durationSeconds: number
+  timing: SceneTiming
   includeCaptions: boolean
   sceneIndex: number
 }): AiGeneratedElement[] {
-  const { durationSeconds } = input
-  const durationMs = Math.round(durationSeconds * 1000)
-  const titleEndSeconds = clamp(
-    durationSeconds * TITLE_WINDOW_RATIO,
-    0.2,
-    Math.max(0.2, durationSeconds - 0.6)
-  )
-  const narrationStartSeconds = Math.min(
-    titleEndSeconds + 0.1,
-    Math.max(0.2, durationSeconds - 0.2)
-  )
+  const { timing } = input
+  const durationMs = Math.round(timing.durationSeconds * 1000)
+  const titleEndMs = Math.round(timing.titleEndSeconds * 1000)
+  const narrationStartMs = Math.round(timing.narrationStartSeconds * 1000)
+  const narrationEndMs = Math.round(timing.narrationEndSeconds * 1000)
   const elements: AiGeneratedElement[] = [
     {
       type: "text",
       placement: "title",
       text: input.sceneTitle,
       startSeconds: 0,
-      endSeconds: toSeconds(titleEndSeconds * 1000),
+      endSeconds: toSeconds(titleEndMs),
     },
   ]
 
   if (input.includeCaptions) {
     const cues = buildCaptionCuesFromTranscript(
       input.narrationText,
-      Math.round(narrationStartSeconds * 1000),
-      durationMs,
+      narrationStartMs,
+      narrationEndMs,
       durationMs
     )
 
@@ -314,32 +297,12 @@ function buildSceneElements(input: {
       type: "text",
       placement: "subtitle",
       text: limitText(input.narrationText, 200),
-      startSeconds: toSeconds(narrationStartSeconds * 1000),
-      endSeconds: toSeconds(durationMs),
+      startSeconds: toSeconds(narrationStartMs),
+      endSeconds: toSeconds(narrationEndMs),
     })
   }
 
   return elements.slice(0, AI_GENERATION_MAX_ELEMENTS_PER_SCENE * 2)
-}
-
-function narrationWindow(durationSeconds: number): {
-  narrationStartSeconds: number
-  narrationEndSeconds: number
-} {
-  const titleEndSeconds = clamp(
-    durationSeconds * TITLE_WINDOW_RATIO,
-    0.2,
-    Math.max(0.2, durationSeconds - 0.6)
-  )
-  const narrationStartSeconds = Math.min(
-    titleEndSeconds + 0.1,
-    Math.max(0.2, durationSeconds - 0.2)
-  )
-
-  return {
-    narrationStartSeconds: toSeconds(narrationStartSeconds * 1000),
-    narrationEndSeconds: toSeconds(durationSeconds * 1000),
-  }
 }
 
 interface ToneDescriptorInput {
@@ -444,20 +407,19 @@ export function composePlanFromPastedText(
       group.map((sentence) => sentence.text).join(" "),
       600
     )
-    const groupWeight = group.reduce(
-      (total, sentence) => total + sentence.weight,
-      0
-    )
-    const durationSeconds = input.sceneDurationSeconds
-      ? clamp(
-          Math.round(input.sceneDurationSeconds * 10) / 10,
-          0.5,
-          MAX_SCENE_DURATION
-        )
-      : sceneDurationSeconds(groupWeight)
+    const timing =
+      input.sceneDurationSeconds !== undefined
+        ? resolveFixedSceneTiming(
+            clamp(
+              Math.round(input.sceneDurationSeconds * 10) / 10,
+              0.5,
+              MAX_SCENE_DURATION
+            )
+          )
+        : resolveAutoSceneTiming(narrationText, MAX_SCENE_DURATION)
+    const durationSeconds = timing.durationSeconds
     const sceneTitle = sentenceTitle(group[0]?.text ?? narrationText)
     const paletteEntry = AI_SCENE_PALETTE[index % AI_SCENE_PALETTE.length]
-    const window = narrationWindow(durationSeconds)
 
     scenes.push({
       title: sceneTitle,
@@ -472,8 +434,12 @@ export function composePlanFromPastedText(
         groups.length
       ),
       narration: narrationText,
-      narrationStartSeconds: window.narrationStartSeconds,
-      narrationEndSeconds: window.narrationEndSeconds,
+      narrationStartSeconds: toSeconds(
+        Math.round(timing.narrationStartSeconds * 1000)
+      ),
+      narrationEndSeconds: toSeconds(
+        Math.round(timing.narrationEndSeconds * 1000)
+      ),
       titleAnimation,
       ...(includeCharacter
         ? {
@@ -489,7 +455,7 @@ export function composePlanFromPastedText(
       elements: buildSceneElements({
         sceneTitle,
         narrationText,
-        durationSeconds,
+        timing,
         includeCaptions: input.includeCaptions,
         sceneIndex: index,
       }),
